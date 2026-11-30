@@ -1,5 +1,6 @@
 package com.hamav.messenger.ui
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -8,6 +9,9 @@ import com.hamav.messenger.data.MessengerRepository
 import com.hamav.messenger.data.local.AuthResult
 import com.hamav.messenger.data.local.AuthStore
 import com.hamav.messenger.data.local.UserProfile
+import com.hamav.messenger.data.p2p.DiscoveredPeer
+import com.hamav.messenger.data.p2p.NearbyP2pManager
+import com.hamav.messenger.data.p2p.P2pPacket
 import com.hamav.messenger.model.ChatItem
 import com.hamav.messenger.model.MessageItem
 import com.hamav.messenger.ui.screens.sampleChats
@@ -23,6 +27,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class MessengerViewModel(
+    appContext: Context,
     private val repository: MessengerRepository,
     private val authStore: AuthStore
 ) : ViewModel() {
@@ -38,6 +43,16 @@ class MessengerViewModel(
 
     private val _profileError = MutableStateFlow<String?>(null)
     val profileError: StateFlow<String?> = _profileError.asStateFlow()
+
+    private val p2pManager = NearbyP2pManager(
+        context = appContext,
+        onIncomingPacket = { endpointId, packet ->
+            handleIncomingP2pPacket(endpointId, packet)
+        }
+    )
+
+    val p2pPeers: StateFlow<Map<String, DiscoveredPeer>> = p2pManager.peers
+    val isP2pScanning: StateFlow<Boolean> = p2pManager.isScanning
 
     val chats: StateFlow<List<ChatItem>> = repository.observeChats()
         .stateIn(
@@ -78,6 +93,57 @@ class MessengerViewModel(
                 seedMessages = sampleMessages
             )
         }
+    }
+
+    // --- Управление P2P-сетью (Bluetooth / Wi-Fi Direct) ---
+
+    fun toggleP2pDiscovery() {
+        if (isP2pScanning.value) {
+            p2pManager.stopMesh()
+        } else {
+            val profile = _userProfile.value
+            val userId = profile?.username ?: "guest"
+            val displayName = listOfNotNull(
+                profile?.firstName?.takeIf { it.isNotBlank() },
+                profile?.lastName?.takeIf { it.isNotBlank() }
+            ).joinToString(" ").ifBlank { userId }
+
+            p2pManager.startMesh(userId = userId, displayName = displayName)
+        }
+    }
+
+    fun connectToP2pPeer(endpointId: String) {
+        p2pManager.connectToPeer(endpointId)
+    }
+
+    private fun handleIncomingP2pPacket(endpointId: String, packet: P2pPacket) {
+        val localId = _userProfile.value?.username ?: "guest"
+        viewModelScope.launch {
+            when (packet) {
+                is P2pPacket.Handshake -> {
+                    repository.ensureP2pChat(
+                        localUserId = localId,
+                        remoteUserId = packet.userId,
+                        remoteDisplayName = packet.displayName
+                    )
+                }
+
+                is P2pPacket.ChatMessage -> {
+                    repository.saveIncomingP2pMessage(packet = packet, localUserId = localId)
+                    // Отправляем подтверждение доставки обратно отправителю
+                    p2pManager.sendPacket(endpointId, P2pPacket.DeliveryAck(packet.messageId))
+                }
+
+                is P2pPacket.DeliveryAck -> {
+                    repository.markMessageDelivered(packet.messageId)
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        p2pManager.stopMesh()
+        super.onCleared()
     }
 
     // --- Авторизация, регистрация и CRUD профиля ---
@@ -134,6 +200,7 @@ class MessengerViewModel(
     }
 
     fun logout() {
+        p2pManager.stopMesh()
         authStore.logout()
         _userProfile.value = null
         _selectedChatId.value = null
@@ -176,13 +243,21 @@ class MessengerViewModel(
 
     fun sendMessage(text: String) {
         val chatId = _selectedChatId.value ?: return
-        val sender = _userProfile.value?.username ?: "me"
+        val profile = _userProfile.value
+        val senderId = profile?.username ?: "me"
+        val senderName = profile?.firstName?.takeIf { it.isNotBlank() } ?: senderId
+
         viewModelScope.launch {
-            repository.sendMessage(
+            val packet = repository.sendMessage(
                 chatId = chatId,
-                senderId = sender,
+                senderId = senderId,
+                senderName = senderName,
                 plainText = text
             )
+            // Отправляем зашифрованный пакет подключённому собеседнику по Wi-Fi / Bluetooth
+            if (packet != null) {
+                p2pManager.broadcastPacket(packet)
+            }
         }
     }
 
@@ -229,17 +304,18 @@ class MessengerViewModel(
             DecryptResult.InvalidKeyOrCorrupted -> invalidKeyLabel
         }
     }
-
     class Factory(
+        private val appContext: Context,
         private val repository: MessengerRepository,
         private val authStore: AuthStore
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             if (modelClass.isAssignableFrom(MessengerViewModel::class.java)) {
-                return MessengerViewModel(repository, authStore) as T
+                return MessengerViewModel(appContext.applicationContext, repository, authStore) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
         }
     }
+
 }

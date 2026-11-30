@@ -1,5 +1,8 @@
 package com.hamav.messenger.ui.screens
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -52,6 +55,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.hamav.messenger.R
 import com.hamav.messenger.data.local.UserProfile
+import com.hamav.messenger.data.p2p.DiscoveredPeer
 import com.hamav.messenger.model.ChatItem
 import com.hamav.messenger.ui.components.AmbientBackdrop
 import com.hamav.messenger.ui.components.GlassSurface
@@ -87,12 +91,15 @@ private val mockDirectoryUsers = listOf(
     MockDirectoryUser("denis_ops", "Денис Фёдоров", "DevOps и CI/CD автоматизация")
 )
 
-
 @Composable
 fun MainShellScreen(
     chats: List<ChatItem>,
     userProfile: UserProfile?,
     profileError: String?,
+    p2pPeers: List<DiscoveredPeer> = emptyList(),
+    isP2pScanning: Boolean = false,
+    onToggleP2pScan: () -> Unit = {},
+    onConnectPeer: (String) -> Unit = {},
     onChatClick: (String) -> Unit,
     onKeySettingsClick: (String) -> Unit,
     onCreateChat: (title: String, initialKey: String?) -> Unit,
@@ -130,6 +137,13 @@ fun MainShellScreen(
                 )
 
                 1 -> CreateChatByUsersScreen(
+                    p2pPeers = p2pPeers,
+                    isP2pScanning = isP2pScanning,
+                    onToggleP2pScan = onToggleP2pScan,
+                    onConnectPeer = { endpointId ->
+                        onConnectPeer(endpointId)
+                        selectedTab = 0
+                    },
                     onCreateChatWithUser = { title, key ->
                         onCreateChat(title, key)
                         selectedTab = 0
@@ -215,9 +229,12 @@ fun MainShellScreen(
         }
     }
 }
-
 @Composable
 private fun CreateChatByUsersScreen(
+    p2pPeers: List<DiscoveredPeer>,
+    isP2pScanning: Boolean,
+    onToggleP2pScan: () -> Unit,
+    onConnectPeer: (String) -> Unit,
     onCreateChatWithUser: (title: String, initialKey: String?) -> Unit,
     bottomBarPadding: Dp
 ) {
@@ -225,7 +242,19 @@ private fun CreateChatByUsersScreen(
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val hazeState = LocalHazeState.current
     var initialKey by remember { mutableStateOf("") }
-
+    val requiredPermissions = arrayOf(
+        Manifest.permission.BLUETOOTH_SCAN,
+        Manifest.permission.BLUETOOTH_ADVERTISE,
+        Manifest.permission.BLUETOOTH_CONNECT,
+        Manifest.permission.NEARBY_WIFI_DEVICES
+    )
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        if (grants.values.all { it }) {
+            onToggleP2pScan()
+        }
+    }
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier
@@ -239,6 +268,85 @@ private fun CreateChatByUsersScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+// Блок P2P-обмена по Bluetooth / Wi-Fi
+            item {
+                GlassSurface(
+                    style = appearance.cardGlassStyle(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "P2P обмен рядом (Bluetooth / Wi-Fi)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = appearance.primaryTextColor
+                        )
+                        Text(
+                            text = "Защищённый канал ECDH P-256 + AES-256-GCM. История сохраняется на обоих устройствах.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = appearance.secondaryTextColor
+                        )
+                        Button(
+                            onClick = {
+                                if (isP2pScanning) {
+                                    onToggleP2pScan()
+                                } else {
+                                    permissionLauncher.launch(requiredPermissions)
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isP2pScanning) appearance.warningColor else appearance.accentColor,
+                                contentColor = Color(0xFF0D1117)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (isP2pScanning) "Остановить поиск устройств" else "Найти устройства рядом")
+                        }
+                    }
+                }
+            }
+// Найденные устройства рядом
+            items(p2pPeers, key = { it.endpointId }) { peer ->
+                GlassSurface(
+                    style = appearance.cardGlassStyle(),
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        if (!peer.isConnected) {
+                            onConnectPeer(peer.endpointId)
+                        }
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = peer.endpointName,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = appearance.primaryTextColor
+                            )
+                            Text(
+                                text = if (peer.isConnected) "Подключено (ECDH активен)" else "Нажмите для подключения",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (peer.isConnected) appearance.accentColor else appearance.secondaryTextColor
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Icon(
+                            painter = painterResource(R.drawable.add),
+                            contentDescription = null,
+                            tint = appearance.accentColor,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
+// Поле ключа для локальных тестовых чатов
             item {
                 GlassSurface(
                     style = appearance.cardGlassStyle(),
@@ -254,7 +362,12 @@ private fun CreateChatByUsersScreen(
                         OutlinedTextField(
                             value = initialKey,
                             onValueChange = { initialKey = it },
-                            placeholder = { Text(stringResource(R.string.enterKey), color = appearance.secondaryTextColor) },
+                            placeholder = {
+                                Text(
+                                    text = stringResource(R.string.enterKey),
+                                    color = appearance.secondaryTextColor
+                                )
+                            },
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = appearance.primaryTextColor),
                             colors = OutlinedTextFieldDefaults.colors(
@@ -268,6 +381,7 @@ private fun CreateChatByUsersScreen(
                     }
                 }
             }
+// Список условных пользователей для локального создания чата
             items(mockDirectoryUsers) { user ->
                 GlassSurface(
                     style = appearance.cardGlassStyle(),
