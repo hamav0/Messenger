@@ -38,6 +38,9 @@ fun MessengerNavHost(
     val missingKeyLabel = stringResource(id = R.string.key_missing_message)
     val invalidKeyLabel = stringResource(id = R.string.key_invalid_message)
 
+    val p2pPeers by viewModel.p2pPeers.collectAsState()
+    val isP2pScanning by viewModel.isP2pScanning.collectAsState()
+
     val startDestination: Any = if (userProfile != null) ChatListRoute else LoginRoute
 
     NavHost(
@@ -71,6 +74,10 @@ fun MessengerNavHost(
                 chats = chats,
                 userProfile = userProfile,
                 profileError = profileError,
+                p2pPeers = p2pPeers.values.toList(),
+                isP2pScanning = isP2pScanning,
+                onToggleP2pScan = viewModel::toggleP2pDiscovery,
+                onConnectPeer = viewModel::connectToP2pPeer,
                 onChatClick = { chatId ->
                     viewModel.selectChat(chatId)
                     navController.navigate(ChatDetailRoute(chatId = chatId))

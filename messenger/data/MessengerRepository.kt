@@ -8,6 +8,7 @@ import com.hamav.messenger.data.local.ChatEntity
 import com.hamav.messenger.data.local.ChatKeyStore
 import com.hamav.messenger.data.local.MessageDao
 import com.hamav.messenger.data.local.MessageEntity
+import com.hamav.messenger.data.p2p.P2pPacket
 import com.hamav.messenger.model.ChatItem
 import com.hamav.messenger.model.KeyState
 import com.hamav.messenger.model.MessageItem
@@ -39,6 +40,65 @@ class MessengerRepository(
             chatDao.upsertChats(seedChats.map(ChatEntity::fromDomain))
             messageDao.upsertMessages(seedMessages.map(MessageEntity::fromDomain))
         }
+    }
+
+    // --- P2P-интеграция ---
+
+    fun buildSharedP2pChatId(localUserId: String, remoteUserId: String): String {
+        val sorted = listOf(localUserId.lowercase(), remoteUserId.lowercase()).sorted()
+        return "p2p_${sorted[0]}_${sorted[1]}"
+    }
+
+    suspend fun ensureP2pChat(
+        localUserId: String,
+        remoteUserId: String,
+        remoteDisplayName: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): String {
+        val chatId = buildSharedP2pChatId(localUserId, remoteUserId)
+        val existing = chatDao.observeChatById(chatId).first()
+        if (existing == null) {
+            chatDao.upsertChat(
+                ChatEntity(
+                    id = chatId,
+                    title = remoteDisplayName,
+                    lastActivityMillis = nowMillis,
+                    hasCustomKey = false,
+                    keyState = KeyState.NOT_SET,
+                    isPinned = true
+                )
+            )
+        } else if (existing.title != remoteDisplayName && remoteDisplayName.isNotBlank()) {
+            chatDao.updateChatTitle(chatId = chatId, newTitle = remoteDisplayName)
+        }
+        return chatId
+    }
+
+    suspend fun saveIncomingP2pMessage(packet: P2pPacket.ChatMessage, localUserId: String) {
+        val chatId = buildSharedP2pChatId(localUserId, packet.senderId)
+        ensureP2pChat(
+            localUserId = localUserId,
+            remoteUserId = packet.senderId,
+            remoteDisplayName = packet.senderName,
+            nowMillis = packet.timestampMillis
+        )
+
+        val entity = MessageEntity(
+            id = packet.messageId,
+            chatId = chatId,
+            senderId = packet.senderId,
+            cipherText = packet.cipherText,
+            baseHash = packet.baseHash,
+            timestampMillis = packet.timestampMillis,
+            isOutgoing = false,
+            syncStatus = SyncStatus.SENT
+        )
+        messageDao.upsertMessage(entity)
+        chatDao.updateLastActivity(chatId = chatId, lastActivityMillis = packet.timestampMillis)
+    }
+
+    suspend fun markMessageDelivered(messageId: String) {
+        messageDao.updateSyncStatus(messageId = messageId, status = SyncStatus.SENT)
     }
 
     // --- CRUD: Чаты ---
@@ -94,18 +154,20 @@ class MessengerRepository(
     suspend fun sendMessage(
         chatId: String,
         senderId: String,
+        senderName: String,
         plainText: String,
         nowMillis: Long = System.currentTimeMillis()
-    ) {
+    ): P2pPacket.ChatMessage? {
         val trimmed = plainText.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty()) return null
 
         val customKey = keyStore.getKey(chatId)
         val cipherText = messageCipher.encrypt(trimmed, customKey)
         val baseHash = BaseHashGenerator.sha256Hex(trimmed)
+        val messageId = "msg_${UUID.randomUUID()}"
 
         val entity = MessageEntity(
-            id = "msg_${UUID.randomUUID()}",
+            id = messageId,
             chatId = chatId,
             senderId = senderId,
             cipherText = cipherText,
@@ -117,6 +179,16 @@ class MessengerRepository(
 
         messageDao.upsertMessage(entity)
         chatDao.updateLastActivity(chatId = chatId, lastActivityMillis = nowMillis)
+
+        return P2pPacket.ChatMessage(
+            messageId = messageId,
+            chatId = chatId,
+            senderId = senderId,
+            senderName = senderName,
+            cipherText = cipherText,
+            baseHash = baseHash,
+            timestampMillis = nowMillis
+        )
     }
 
     suspend fun editMessage(chatId: String, messageId: String, newPlainText: String) {
