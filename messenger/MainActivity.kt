@@ -36,6 +36,7 @@ class MainActivity : ComponentActivity() {
             keyStore = keyStore
         )
         val viewModelFactory = MessengerViewModel.Factory(
+            appContext = applicationContext,
             repository = repository,
             authStore = authStore
         )
