@@ -24,6 +24,8 @@ class MessengerRepository(
     private val keyStore: ChatKeyStore,
     private val messageCipher: MessageCipher = MessageCipher()
 ) {
+    suspend fun getPendingMessages(): List<MessageItem> =
+        messageDao.getMessagesBySyncStatus(SyncStatus.PENDING).map { it.toDomain() }
     fun observeChats(): Flow<List<ChatItem>> =
         chatDao.observeChats().map { list -> list.map { it.toDomain() } }
 

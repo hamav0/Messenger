@@ -116,12 +116,14 @@ fun MessengerNavHost(
             }
 
             val currentKey = chatKeys[route.chatId]
+            val safetyEmojis by viewModel.activeP2pSafetyEmojis.collectAsState()
             val currentChat = selectedChat ?: chats.find { it.id == route.chatId }
             if (currentChat != null) {
                 key(currentKey) {
                     ChatDetailScreen(
                         chat = currentChat,
                         messages = messages,
+                        safetyEmojis = safetyEmojis,
                         displayTextForItem = { item ->
                             viewModel.resolveMessageText(
                                 message = item,
@@ -135,11 +137,13 @@ fun MessengerNavHost(
                         },
                         onSendMessage = { text -> viewModel.sendMessage(text) },
                         onEditMessage = viewModel::editMessage,
-                        onDeleteMessage = viewModel::deleteMessage
+                        onDeleteMessage = viewModel::deleteMessage,
+                        onRetryPending = viewModel::retryPendingMessages
                     )
                 }
             }
         }
+
 
         composable<KeySettingsRoute> { backStackEntry ->
             val route: KeySettingsRoute = backStackEntry.toRoute()

@@ -48,10 +48,54 @@ class MessengerViewModel(
         context = appContext,
         onIncomingPacket = { endpointId, packet ->
             handleIncomingP2pPacket(endpointId, packet)
+        },
+        onSessionReady = { endpointId ->
+            flushPendingMessagesToPeer(endpointId)
         }
     )
 
+    private fun flushPendingMessagesToPeer(endpointId: String) {
+        val profile = _userProfile.value
+        val senderId = profile?.username ?: "me"
+        val senderName = profile?.firstName?.takeIf { it.isNotBlank() } ?: senderId
+
+        viewModelScope.launch {
+            val pending = repository.getPendingMessages()
+            pending.filter { it.chatId.startsWith("p2p_") }.forEach { msg ->
+                p2pManager.sendPacket(
+                    endpointId,
+                    P2pPacket.ChatMessage(
+                        messageId = msg.id,
+                        chatId = msg.chatId,
+                        senderId = senderId,
+                        senderName = senderName,
+                        cipherText = msg.cipherText,
+                        baseHash = msg.baseHash,
+                        timestampMillis = msg.timestampMillis
+                    )
+                )
+            }
+        }
+    }
+
+
     val p2pPeers: StateFlow<Map<String, DiscoveredPeer>> = p2pManager.peers
+
+    val activeP2pSafetyEmojis: StateFlow<String?> = kotlinx.coroutines.flow.combine(
+        _selectedChatId,
+        p2pPeers
+    ) { chatId, peersMap ->
+        if (chatId != null && chatId.startsWith("p2p_")) {
+            peersMap.values.firstOrNull { it.isConnected }?.safetyEmojis
+        } else {
+            null
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = null
+    )
+
     val isP2pScanning: StateFlow<Boolean> = p2pManager.isScanning
 
     val chats: StateFlow<List<ChatItem>> = repository.observeChats()
@@ -254,11 +298,19 @@ class MessengerViewModel(
                 senderName = senderName,
                 plainText = text
             )
-            // Отправляем зашифрованный пакет подключённому собеседнику по Wi-Fi / Bluetooth
-            if (packet != null) {
-                p2pManager.broadcastPacket(packet)
+            if (packet != null && chatId.startsWith("p2p_")) {
+                val sent = p2pManager.broadcastPacket(packet)
+                if (!sent) {
+                    retryPendingMessages()
+                }
             }
         }
+    }
+
+    fun retryPendingMessages() {
+        p2pPeers.value.values
+            .filter { it.isConnected }
+            .forEach { peer -> flushPendingMessagesToPeer(peer.endpointId) }
     }
 
     fun editMessage(messageId: String, newText: String) {

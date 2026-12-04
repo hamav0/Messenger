@@ -43,6 +43,21 @@ class P2pCryptoSession {
 
     fun isReady(): Boolean = sharedAesKey != null
 
+    fun getSafetyEmojiCode(): String? {
+        val keyBytes = sharedAesKey?.encoded ?: return null
+        val emojiAlphabet = listOf(
+            "🔐", "🚀", "🦊", "💎", "🛡️", "⚡", "🌙", "🔥",
+            "🧭", "🛰️", "🐉", "🍀", "🎯", "🔮", "⚓", "🦉",
+            "❄️", "🌊", "🪐", "🎭", "🗝️", "🦅", "🌿", "💠",
+            "🎲", "🔭", "🦄", "🌋", "🧊", "🦚", "⚡", "🌀"
+        )
+        return (0 until 4).joinToString(" ") { index ->
+            val unsignedByte = keyBytes[index].toInt() and 0xFF
+            emojiAlphabet[unsignedByte % emojiAlphabet.size]
+        }
+    }
+
+
     fun encryptWirePayload(plainJson: String): ByteArray {
         val key = sharedAesKey ?: error("ECDH handshake not completed")
         val iv = ByteArray(12).also(secureRandom::nextBytes)

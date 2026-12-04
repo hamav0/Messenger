@@ -3,6 +3,7 @@ package com.hamav.messenger.ui.screens
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -90,6 +91,11 @@ fun ChatListScreen(
 
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val isSelectionMode = selectedIds.isNotEmpty()
+
+    // Сброс выделения чатов при системном жесте «Назад»
+    BackHandler(enabled = isSelectionMode) {
+        selectedIds = emptySet()
+    }
 
     var chatToRename by remember { mutableStateOf<ChatItem?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }

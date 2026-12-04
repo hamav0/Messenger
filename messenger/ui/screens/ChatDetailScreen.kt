@@ -56,6 +56,10 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import com.hamav.messenger.R
 import com.hamav.messenger.crypto.BaseHashGenerator
 import com.hamav.messenger.crypto.MessageCipher
@@ -159,16 +163,19 @@ val sampleMessages = listOf(
 fun ChatDetailScreen(
     chat: ChatItem = sampleChat,
     messages: List<MessageItem> = sampleMessages,
+    safetyEmojis: String? = null,
     displayTextForItem: (MessageItem) -> String = { it.cipherText },
     onBackClick: () -> Unit,
     onKeySettingsClick: (chatId: String) -> Unit,
     onSendMessage: (text: String) -> Unit,
     onEditMessage: (messageId: String, newText: String) -> Unit = { _, _ -> },
     onDeleteMessage: (messageId: String) -> Unit = {},
+    onRetryPending: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val appearance = LocalAppearance.current
     val clipboardManager = LocalClipboardManager.current
+    var showSafetyDialog by remember { mutableStateOf(false) }
 
     var draftText by remember { mutableStateOf("") }
     var inspectRawCipher by remember { mutableStateOf(false) }
@@ -272,9 +279,11 @@ fun ChatDetailScreen(
                                             Text(
                                                 text = stringResource(id = R.string.sync_pending),
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = appearance.warningColor
+                                                color = appearance.warningColor,
+                                                modifier = Modifier.clickable { onRetryPending() }
                                             )
                                         }
+
                                         Text(
                                             text = formatChatDate(message.timestampMillis),
                                             style = MaterialTheme.typography.labelSmall,
@@ -283,62 +292,114 @@ fun ChatDetailScreen(
                                     }
                                 }
                             }
-// Контекстное меню прямо на месте нажатия по сообщению
+                            // Контекстное меню прямо на месте нажатия по сообщению
+                            val menuShape = RoundedCornerShape(16.dp)
+                            val menuGradient = Brush.linearGradient(
+                                colors = listOf(
+                                    appearance.activeBaseColor.copy(alpha = 0.96f),
+                                    appearance.activePrimaryGlow.copy(alpha = 0.42f),
+                                    appearance.activeBaseColor.copy(alpha = 0.98f)
+                                )
+                            )
+
                             DropdownMenu(
                                 expanded = menuExpanded,
-                                onDismissRequest = { menuExpanded = false }
+                                onDismissRequest = { menuExpanded = false },
+                                containerColor = Color.Transparent,
+                                tonalElevation = 0.dp,
+                                shadowElevation = 0.dp
                             ) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(if (isLocked) stringResource(R.string.enterKeyToCopy) else stringResource(R.string.copy))
-                                    },
-                                    leadingIcon = {
-                                        Icon(painter = painterResource(R.drawable.copy), contentDescription = null)
-                                    },
-                                    onClick = {
-                                        menuExpanded = false
-                                        if (isLocked) {
-                                            onKeySettingsClick(chat.id)
-                                        } else {
-                                            clipboardManager.setText(AnnotatedString(resolvedText))
-                                        }
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(if (isLocked) stringResource(R.string.enterKeyToEdit) else stringResource(R.string.edit))
-                                    },
-                                    leadingIcon = {
-                                        Icon(painter = painterResource(R.drawable.edit), contentDescription = null)
-                                    },
-                                    onClick = {
-                                        menuExpanded = false
-                                        if (isLocked) {
-                                            onKeySettingsClick(chat.id)
-                                        } else {
-                                            messageToEdit = message to resolvedText
-                                        }
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = stringResource(R.string.delete),
-                                            color = appearance.warningColor
+                                Column(
+                                    modifier = Modifier
+                                        .clip(menuShape)
+                                        .background(appearance.activeBaseColor)
+                                        .background(menuGradient)
+                                        .border(
+                                            width = 1.dp,
+                                            color = appearance.accentColor.copy(alpha = 0.45f),
+                                            shape = menuShape
                                         )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            painter = painterResource(R.drawable.delete),
-                                            contentDescription = null,
-                                            tint = appearance.warningColor
-                                        )
-                                    },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onDeleteMessage(message.id)
-                                    }
-                                )
+                                        .padding(vertical = 4.dp)
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (isLocked) {
+                                                    stringResource(R.string.enterKeyToCopy)
+                                                } else {
+                                                    stringResource(R.string.copy)
+                                                },
+                                                color = appearance.primaryTextColor
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.copy),
+                                                contentDescription = null,
+                                                tint = appearance.accentColor,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            if (isLocked) {
+                                                onKeySettingsClick(chat.id)
+                                            } else {
+                                                clipboardManager.setText(AnnotatedString(resolvedText))
+                                            }
+                                        }
+                                    )
+
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (isLocked) {
+                                                    stringResource(R.string.enterKeyToEdit)
+                                                } else {
+                                                    stringResource(R.string.edit)
+                                                },
+                                                color = appearance.primaryTextColor
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.edit),
+                                                contentDescription = null,
+                                                tint = appearance.accentColor,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            if (isLocked) {
+                                                onKeySettingsClick(chat.id)
+                                            } else {
+                                                messageToEdit = message to resolvedText
+                                            }
+                                        }
+                                    )
+
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = stringResource(R.string.delete),
+                                                color = appearance.warningColor
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.delete),
+                                                contentDescription = null,
+                                                tint = appearance.warningColor,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onDeleteMessage(message.id)
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -366,14 +427,25 @@ fun ChatDetailScreen(
                             tint = appearance.primaryTextColor
                         )
                     }
-                    Text(
-                        text = chat.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = appearance.primaryTextColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = chat.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = appearance.primaryTextColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!safetyEmojis.isNullOrEmpty()) {
+                            Text(
+                                text = "ECDH: $safetyEmojis",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = appearance.accentColor,
+                                modifier = Modifier.clickable { showSafetyDialog = true }
+                            )
+                        }
+                    }
+
+
                     TextButton(onClick = { inspectRawCipher = !inspectRawCipher }) {
                         Text(
                             text = if (inspectRawCipher) stringResource(R.string.text) else stringResource(
@@ -470,7 +542,48 @@ fun ChatDetailScreen(
             }
         }
     }
-// Диалог редактирования текста сообщения
+    if (showSafetyDialog && !safetyEmojis.isNullOrEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showSafetyDialog = false },
+            containerColor = appearance.activeBaseColor,
+            titleContentColor = appearance.primaryTextColor,
+            textContentColor = appearance.secondaryTextColor,
+            title = {
+                Text(
+                    text = stringResource(R.string.ecdhVerifyTitle),
+                    style = MaterialTheme.typography.titleMedium
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = safetyEmojis,
+                        style = MaterialTheme.typography.headlineMedium,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.ecdhVerifyDescription),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = appearance.secondaryTextColor
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSafetyDialog = false }) {
+                    Text(
+                        text = stringResource(R.string.understood),
+                        color = appearance.accentColor
+                    )
+                }
+            }
+        )
+    }
+
+    // Диалог редактирования текста сообщения
     messageToEdit?.let { (targetMessage, currentPlainText) ->
         var editedText by remember(targetMessage.id) { mutableStateOf(currentPlainText) }
         AlertDialog(

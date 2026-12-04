@@ -1,6 +1,7 @@
 package com.hamav.messenger.data.p2p
 
 import android.content.Context
+import android.util.Log
 import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.AdvertisingOptions
 import com.google.android.gms.nearby.connection.ConnectionInfo
@@ -52,12 +53,15 @@ sealed interface P2pPacket {
 data class DiscoveredPeer(
     val endpointId: String,
     val endpointName: String,
-    val isConnected: Boolean = false
+    val isConnected: Boolean = false,
+    val safetyEmojis: String? = null
 )
+
 
 class NearbyP2pManager(
     context: Context,
-    private val onIncomingPacket: (endpointId: String, packet: P2pPacket) -> Unit
+    private val onIncomingPacket: (endpointId: String, packet: P2pPacket) -> Unit,
+    private val onSessionReady: (endpointId: String) -> Unit = {}
 ) {
     private val connectionsClient = Nearby.getConnectionsClient(context.applicationContext)
     private val json = Json { ignoreUnknownKeys = true }
@@ -79,11 +83,11 @@ class NearbyP2pManager(
         _isScanning.value = true
 
         val advOptions = AdvertisingOptions.Builder()
-            .setStrategy(Strategy.P2P_POINT_TO_POINT)
+            .setStrategy(Strategy.P2P_CLUSTER)
             .build()
 
         val discOptions = DiscoveryOptions.Builder()
-            .setStrategy(Strategy.P2P_POINT_TO_POINT)
+            .setStrategy(Strategy.P2P_CLUSTER)
             .build()
 
         connectionsClient.startAdvertising(
@@ -91,13 +95,17 @@ class NearbyP2pManager(
             SERVICE_ID,
             connectionLifecycleCallback,
             advOptions
-        )
+        ).addOnFailureListener { e ->
+            Log.e(TAG, "Advertising failed", e)
+        }
 
         connectionsClient.startDiscovery(
             SERVICE_ID,
             endpointDiscoveryCallback,
             discOptions
-        )
+        ).addOnFailureListener { e ->
+            Log.e(TAG, "Discovery failed", e)
+        }
     }
 
     fun stopMesh() {
@@ -110,47 +118,64 @@ class NearbyP2pManager(
     }
 
     fun connectToPeer(endpointId: String) {
+        // Останавливаем discovery на момент коннекта, чтобы Wi-Fi/BT не тратил ресурс на сканирование
+        connectionsClient.stopDiscovery()
         connectionsClient.requestConnection(
             localDisplayName,
             endpointId,
             connectionLifecycleCallback
-        )
+        ).addOnFailureListener { e ->
+            Log.e(TAG, "requestConnection failed", e)
+        }
     }
 
-    fun sendPacket(endpointId: String, packet: P2pPacket) {
+    fun sendPacket(endpointId: String, packet: P2pPacket): Boolean {
         val rawJson = json.encodeToString(packet)
         val payloadBytes = if (packet is P2pPacket.Handshake) {
-            // Первый пакет рукопожатия содержит публичный ключ ECDH
             byteArrayOf(0x00) + rawJson.toByteArray(Charsets.UTF_8)
         } else {
-            val session = sessionsByEndpoint[endpointId] ?: return
-            if (!session.isReady()) return
+            val session = sessionsByEndpoint[endpointId] ?: return false
+            if (!session.isReady()) return false
             byteArrayOf(0x01) + session.encryptWirePayload(rawJson)
         }
         connectionsClient.sendPayload(endpointId, Payload.fromBytes(payloadBytes))
+        return true
     }
 
-    fun broadcastPacket(packet: P2pPacket) {
+    fun broadcastPacket(packet: P2pPacket): Boolean {
+        var sentToAny = false
         _peers.value.values
             .filter { it.isConnected }
-            .forEach { peer -> sendPacket(peer.endpointId, packet) }
+            .forEach { peer ->
+                if (sendPacket(peer.endpointId, packet)) {
+                    sentToAny = true
+                }
+            }
+        return sentToAny
     }
 
     private val endpointDiscoveryCallback = object : EndpointDiscoveryCallback() {
         override fun onEndpointFound(endpointId: String, info: DiscoveredEndpointInfo) {
             _peers.update { current ->
-                current + (endpointId to DiscoveredPeer(endpointId, info.endpointName, false))
+                val existing = current[endpointId]
+                current + (endpointId to DiscoveredPeer(
+                    endpointId = endpointId,
+                    endpointName = info.endpointName,
+                    isConnected = existing?.isConnected ?: false
+                ))
             }
         }
 
         override fun onEndpointLost(endpointId: String) {
-            _peers.update { current -> current - endpointId }
+            _peers.update { current ->
+                val existing = current[endpointId]
+                if (existing?.isConnected == true) current else current - endpointId
+            }
         }
     }
 
     private val connectionLifecycleCallback = object : ConnectionLifecycleCallback() {
         override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
-            // Автоматически принимаем соединение и готовим ECDH-сессию
             sessionsByEndpoint[endpointId] = P2pCryptoSession()
             _peers.update { current ->
                 current + (endpointId to DiscoveredPeer(endpointId, info.endpointName, false))
@@ -203,7 +228,16 @@ class NearbyP2pManager(
 
             val packet = runCatching { json.decodeFromString<P2pPacket>(plainJson) }.getOrNull() ?: return
             if (packet is P2pPacket.Handshake) {
-                sessionsByEndpoint[endpointId]?.deriveSharedSecret(packet.publicKeyBase64)
+                val session = sessionsByEndpoint[endpointId]
+                if (session != null) {
+                    session.deriveSharedSecret(packet.publicKeyBase64)
+                    val emojis = session.getSafetyEmojiCode()
+                    _peers.update { current ->
+                        val existing = current[endpointId] ?: DiscoveredPeer(endpointId, packet.displayName, true)
+                        current + (endpointId to existing.copy(isConnected = true, safetyEmojis = emojis))
+                    }
+                    onSessionReady(endpointId)
+                }
             }
             onIncomingPacket(endpointId, packet)
         }
@@ -212,6 +246,7 @@ class NearbyP2pManager(
     }
 
     companion object {
+        private const val TAG = "NearbyP2pManager"
         private const val SERVICE_ID = "com.hamav.messenger.p2p"
     }
 }

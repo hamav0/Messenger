@@ -3,8 +3,13 @@ package com.hamav.messenger.ui.screens
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -41,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -49,10 +56,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.BackHandler
 import com.hamav.messenger.R
 import com.hamav.messenger.data.local.UserProfile
 import com.hamav.messenger.data.p2p.DiscoveredPeer
@@ -118,8 +130,13 @@ fun MainShellScreen(
     onSelectWarningColor: (WarningColorPreset) -> Unit,
     onSelectCustomWarningColor: (Color) -> Unit
 ) {
-    val appearance = LocalAppearance.current
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+
+    // Возврат на вкладку «Чаты» при системном жесте «Назад» с вкладок Создать / Вид / Профиль
+    BackHandler(enabled = selectedTab != 0) {
+        selectedTab = 0
+    }
+
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val bottomDockPadding = navBarBottom + 84.dp
 
@@ -175,60 +192,20 @@ fun MainShellScreen(
                 )
             }
 
-            // Нижняя стеклянная панель навигации с иконками
-            GlassSurface(
-                style = appearance.cardGlassStyle(),
+            // Нижняя стеклянная панель навигации с плавно перетекающей капсулой
+            FloatingLiquidNavBar(
+                selectedTab = selectedTab,
+                onTabSelected = { selectedTab = it },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp, horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceAround,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val tabs = listOf(
-                        Triple(0, R.drawable.chat, stringResource(R.string.chats)),
-                        Triple(1, R.drawable.add, stringResource(R.string.create)),
-                        Triple(2, R.drawable.pallete, stringResource(R.string.view)),
-                        Triple(3, R.drawable.user, stringResource(R.string.profile))
-                    )
-
-                    tabs.forEach { (index, iconRes, label) ->
-                        val isSelected = selectedTab == index
-                        Column(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(
-                                    if (isSelected) appearance.accentColor.copy(alpha = 0.2f)
-                                    else Color.Transparent
-                                )
-                                .clickable { selectedTab = index }
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(
-                                painter = painterResource(iconRes),
-                                contentDescription = label,
-                                tint = if (isSelected) appearance.accentColor else appearance.secondaryTextColor,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isSelected) appearance.accentColor else appearance.secondaryTextColor
-                            )
-                        }
-                    }
-                }
-            }
+            )
         }
     }
 }
+
 @Composable
 private fun CreateChatByUsersScreen(
     p2pPeers: List<DiscoveredPeer>,
@@ -242,6 +219,7 @@ private fun CreateChatByUsersScreen(
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val hazeState = LocalHazeState.current
     var initialKey by remember { mutableStateOf("") }
+
     val requiredPermissions = arrayOf(
         Manifest.permission.BLUETOOTH_SCAN,
         Manifest.permission.BLUETOOTH_ADVERTISE,
@@ -571,6 +549,118 @@ private fun ProfileScreen(
                         text = stringResource(R.string.logoff),
                         color = appearance.warningColor
                     )
+                }
+            }
+        }
+    }
+}
+@Composable
+private fun FloatingLiquidNavBar(
+    selectedTab: Int,
+    onTabSelected: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val appearance = LocalAppearance.current
+    val density = LocalDensity.current
+    val tabs = listOf(
+        Triple(0, R.drawable.chat, stringResource(R.string.chats)),
+        Triple(1, R.drawable.add, stringResource(R.string.create)),
+        Triple(2, R.drawable.pallete, stringResource(R.string.view)),
+        Triple(3, R.drawable.user, stringResource(R.string.profile))
+    )
+    val tabBounds = remember { mutableStateMapOf<Int, Pair<Dp, Dp>>() }
+    val targetBounds = tabBounds[selectedTab] ?: (0.dp to 0.dp)
+    val animatedOffsetX by animateDpAsState(
+        targetValue = targetBounds.first,
+        animationSpec = spring(
+            dampingRatio = 0.72f,
+            stiffness = 380f
+        ),
+        label = "capsuleOffsetX"
+    )
+    val animatedWidth by animateDpAsState(
+        targetValue = targetBounds.second,
+        animationSpec = spring(
+            dampingRatio = 0.72f,
+            stiffness = 380f
+        ),
+        label = "capsuleWidth"
+    )
+    GlassSurface(
+        style = appearance.cardGlassStyle(),
+        modifier = modifier
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp, horizontal = 10.dp)
+        ) {
+            if (animatedWidth > 0.dp) {
+                Box(
+                    modifier = Modifier
+                        .offset(x = animatedOffsetX)
+                        .width(animatedWidth)
+                        .height(48.dp)
+                        .clip(CircleShape)
+                        .background(appearance.accentColor.copy(alpha = 0.24f))
+                        .border(
+                            width = 1.dp,
+                            color = appearance.accentColor.copy(alpha = 0.45f),
+                            shape = CircleShape
+                        )
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                tabs.forEach { (index, iconRes, label) ->
+                    val isSelected = selectedTab == index
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (isSelected) 1.12f else 0.95f,
+                        animationSpec = spring(
+                            dampingRatio = 0.65f,
+                            stiffness = 400f
+                        ),
+                        label = "iconScale_$index"
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .onGloballyPositioned { coords ->
+                                with(density) {
+                                    val xDp = coords.positionInParent().x.toDp()
+                                    val wDp = coords.size.width.toDp()
+                                    tabBounds[index] = xDp to wDp
+                                }
+                            }
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { onTabSelected(index) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(iconRes),
+                            contentDescription = label,
+                            tint = if (isSelected) appearance.accentColor else appearance.secondaryTextColor,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .graphicsLayer {
+                                    scaleX = iconScale
+                                    scaleY = iconScale
+                                }
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isSelected) appearance.accentColor else appearance.secondaryTextColor
+                        )
+                    }
                 }
             }
         }
