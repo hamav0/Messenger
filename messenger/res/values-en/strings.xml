@@ -1,4 +1,7 @@
 <resources>
+    <string name="ecdhVerifyTitle">Channel Security Verification</string>
+    <string name="ecdhVerifyDescription">Compare these 4 emojis with your peer\'s screen. If they match completely, your connection is protected by end-to-end ECDH P-256 encryption.</string>
+    <string name="understood">Got it</string>
     <string name="glassOff">Turn off</string>
     <string name="glassRefraction">Prism (lens + dispersion)</string>
     <string name="presetCosmos">Deep Space</string>

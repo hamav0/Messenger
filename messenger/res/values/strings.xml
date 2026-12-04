@@ -1,4 +1,7 @@
 <resources>
+    <string name="ecdhVerifyTitle">Проверка безопасности канала</string>
+    <string name="ecdhVerifyDescription">Сверьте эти 4 эмодзи с экраном собеседника. Если они полностью совпадают, ваше соединение защищено сквозным шифрованием ECDH P-256 и перехват невозможен.</string>
+    <string name="understood">Понятно</string>
     <string name="glassOff">Отключено</string>
     <string name="glassRefraction">Призма (линза + дисперсия)</string>
     <string name="presetCosmos">Глубокий космос</string>
