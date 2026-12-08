@@ -26,7 +26,7 @@ abstract class MessengerDatabase : RoomDatabase() {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     MessengerDatabase::class.java,
-                    "hamav_messenger.db"
+                    "liquid_messenger.db"
                 )
                     .fallbackToDestructiveMigration(true)
                     .build().also { instance = it }

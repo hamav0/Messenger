@@ -1,12 +1,13 @@
 package com.hamav.messenger.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
@@ -42,16 +44,21 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import com.hamav.messenger.model.formatChatDateSeparator
+import com.hamav.messenger.model.formatMessageTime
+import com.hamav.messenger.model.getMessageLocalDate
 import com.hamav.messenger.R
 import com.hamav.messenger.model.ChatItem
 import com.hamav.messenger.model.KeyState
-import com.hamav.messenger.model.formatChatDate
 import com.hamav.messenger.ui.components.GlassSurface
 import com.hamav.messenger.ui.components.LocalHazeState
 import com.hamav.messenger.ui.theme.LocalAppearance
 import dev.chrisbanes.haze.hazeSource
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
+
 
 private fun sampleTimestamp(year: Int, month: Int, day: Int): Long =
     LocalDateTime.of(year, month, day, 14, 30)
@@ -65,7 +72,7 @@ val sampleChats = listOf(
     ChatItem("chat_3", "Команда разработки Android 15", sampleTimestamp(2026, 11, 27), false, KeyState.NOT_SET, false),
     ChatItem("chat_4", "Дизайн и Liquid Glass", sampleTimestamp(2026, 11, 25), false, KeyState.NOT_SET, false),
     ChatItem("chat_5", "Безопасность и ключи AES-256", sampleTimestamp(2026, 11, 22), false, KeyState.NOT_SET, false),
-    ChatItem("chat_6", "Revera (Дизайнер)", sampleTimestamp(2026, 11, 20), false, KeyState.NOT_SET, false),
+    ChatItem("chat_6", "Алиса (Дизайнер)", sampleTimestamp(2026, 11, 20), false, KeyState.NOT_SET, false),
     ChatItem("chat_7", "Серверная инфраструктура", sampleTimestamp(2026, 11, 18), false, KeyState.NOT_SET, false),
     ChatItem("chat_8", "Тестирование UI и шейдеров", sampleTimestamp(2026, 11, 15), false, KeyState.NOT_SET, false),
     ChatItem("chat_9", "Дмитрий (Backend)", sampleTimestamp(2026, 11, 12), false, KeyState.NOT_SET, false),
@@ -88,11 +95,11 @@ fun ChatListScreen(
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val hazeState = LocalHazeState.current
+    val context = LocalContext.current
 
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val isSelectionMode = selectedIds.isNotEmpty()
 
-    // Сброс выделения чатов при системном жесте «Назад»
     BackHandler(enabled = isSelectionMode) {
         selectedIds = emptySet()
     }
@@ -100,10 +107,16 @@ fun ChatListScreen(
     var chatToRename by remember { mutableStateOf<ChatItem?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        val contentMaxWidth = if (maxWidth >= 600.dp) 720.dp else maxWidth
+
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
+                .widthIn(max = contentMaxWidth)
                 .then(if (hazeState != null) Modifier.hazeSource(hazeState) else Modifier),
             contentPadding = PaddingValues(
                 top = statusBarTop + 80.dp,
@@ -164,7 +177,7 @@ fun ChatListScreen(
                                     Icon(
                                         painter = painterResource(R.drawable.pinned),
                                         contentDescription = stringResource(R.string.pinned),
-                                        tint = appearance.warningColor,
+                                        tint = appearance.accentColor,
                                         modifier = Modifier
                                             .padding(end = 6.dp)
                                             .size(16.dp)
@@ -178,11 +191,18 @@ fun ChatListScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            val chatDate = getMessageLocalDate(chat.lastActivityMillis)
+                            val isToday = chatDate == LocalDate.now(ZoneId.systemDefault())
                             Text(
-                                text = formatChatDate(chat.lastActivityMillis),
+                                text = if (isToday) {
+                                    formatMessageTime(chat.lastActivityMillis, appearance.use24HourFormat)
+                                } else {
+                                    formatChatDateSeparator(chatDate, context)
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = appearance.secondaryTextColor
                             )
+
                         }
 
                         Spacer(modifier = Modifier.width(12.dp))
@@ -221,6 +241,7 @@ fun ChatListScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
+                .widthIn(max = contentMaxWidth)
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
@@ -237,7 +258,8 @@ fun ChatListScreen(
                         Icon(
                             painter = painterResource(R.drawable.cancel),
                             contentDescription = stringResource(R.string.cancel),
-                            tint = appearance.primaryTextColor
+                            tint = appearance.primaryTextColor,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                     Text(
@@ -257,10 +279,10 @@ fun ChatListScreen(
                             contentDescription = stringResource(
                                 id = if (shouldPin) R.string.pin else R.string.pinned
                             ),
-                            tint = if (shouldPin) appearance.accentColor else appearance.warningColor
+                            tint = if (shouldPin) appearance.accentColor else appearance.warningColor,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-
                     if (selectedIds.size == 1) {
                         IconButton(onClick = {
                             chatToRename = selectedChats.firstOrNull()
@@ -268,7 +290,7 @@ fun ChatListScreen(
                         }) {
                             Icon(
                                 painter = painterResource(R.drawable.edit),
-                                contentDescription = stringResource(R.string.rename_chat),
+                                contentDescription = stringResource(R.string.renameChat),
                                 tint = appearance.primaryTextColor,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -277,7 +299,7 @@ fun ChatListScreen(
                     IconButton(onClick = { showDeleteConfirm = true }) {
                         Icon(
                             painter = painterResource(R.drawable.delete),
-                            contentDescription = stringResource(R.string.delete_chat),
+                            contentDescription = stringResource(R.string.deleteChat),
                             tint = appearance.warningColor,
                             modifier = Modifier.size(20.dp)
                         )
@@ -304,6 +326,8 @@ fun ChatListScreen(
         var editedTitle by remember(target.id) { mutableStateOf(target.title) }
         AlertDialog(
             onDismissRequest = { chatToRename = null },
+            containerColor = appearance.activeBaseColor,
+            titleContentColor = appearance.primaryTextColor,
             title = { Text(stringResource(R.string.renameChat)) },
             text = {
                 OutlinedTextField(
@@ -322,10 +346,12 @@ fun ChatListScreen(
                             chatToRename = null
                         }
                     }
-                ) { Text(stringResource(R.string.save)) }
+                ) { Text(stringResource(R.string.save), color = appearance.accentColor) }
             },
             dismissButton = {
-                TextButton(onClick = { chatToRename = null }) { Text(stringResource(R.string.cancel)) }
+                TextButton(onClick = { chatToRename = null }) {
+                    Text(stringResource(R.string.cancel), color = appearance.secondaryTextColor)
+                }
             }
         )
     }
@@ -333,6 +359,9 @@ fun ChatListScreen(
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
+            containerColor = appearance.activeBaseColor,
+            titleContentColor = appearance.primaryTextColor,
+            textContentColor = appearance.secondaryTextColor,
             title = { Text(stringResource(R.string.deleteSelectedChats, selectedIds.size)) },
             text = { Text(stringResource(R.string.chatMessagesWillBeDeleted)) },
             confirmButton = {
@@ -350,7 +379,9 @@ fun ChatListScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) { Text(stringResource(R.string.cancel)) }
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text(stringResource(R.string.cancel), color = appearance.secondaryTextColor)
+                }
             }
         )
     }

@@ -51,6 +51,12 @@ class MessengerRepository(
         return "p2p_${sorted[0]}_${sorted[1]}"
     }
 
+    suspend fun clearLocalDatabase() {
+        messageCipher.clearCache()
+        keyStore.clearAllKeys()
+        messageDao.clearAllMessages()
+        chatDao.clearAllChats()
+    }
     suspend fun ensureP2pChat(
         localUserId: String,
         remoteUserId: String,
@@ -97,6 +103,66 @@ class MessengerRepository(
         )
         messageDao.upsertMessage(entity)
         chatDao.updateLastActivity(chatId = chatId, lastActivityMillis = packet.timestampMillis)
+    }
+    fun buildSharedServerChatId(localUserId: String, remoteUserId: String): String {
+        val sorted = listOf(localUserId, remoteUserId).sorted()
+        return "srv_${sorted[0]}_${sorted[1]}"
+    }
+
+    suspend fun ensureServerChat(
+        localUserId: String,
+        remoteUserId: String,
+        remoteDisplayName: String,
+        initialKey: String? = null,
+        nowMillis: Long = System.currentTimeMillis()
+    ): String {
+        val chatId = buildSharedServerChatId(localUserId, remoteUserId)
+        val normalizedKey = initialKey?.trim()?.takeIf { it.isNotEmpty() }
+        val existing = chatDao.observeChatById(chatId).first()
+
+        if (existing == null) {
+            val hasKey = normalizedKey != null
+            chatDao.upsertChat(
+                ChatEntity(
+                    id = chatId,
+                    title = remoteDisplayName,
+                    lastActivityMillis = nowMillis,
+                    hasCustomKey = hasKey,
+                    keyState = if (hasKey) KeyState.ACTIVE else KeyState.NOT_SET,
+                    isPinned = false
+                )
+            )
+            if (hasKey) {
+                keyStore.setKey(chatId = chatId, key = normalizedKey)
+            }
+        } else {
+            if (remoteDisplayName.isNotBlank() && existing.title != remoteDisplayName) {
+                chatDao.updateChatTitle(chatId = chatId, newTitle = remoteDisplayName)
+            }
+            if (normalizedKey != null) {
+                keyStore.setKey(chatId = chatId, key = normalizedKey)
+                chatDao.updateKeyStatus(chatId = chatId, hasCustomKey = true, keyState = KeyState.ACTIVE)
+            }
+        }
+        return chatId
+    }
+
+    suspend fun upsertServerMessage(
+        dto: com.hamav.messenger.data.remote.RemoteMessageDto,
+        localUserId: String
+    ) {
+        val entity = MessageEntity(
+            id = dto.message_id,
+            chatId = dto.chat_id,
+            senderId = dto.sender_id,
+            cipherText = dto.cipher_text,
+            baseHash = dto.base_hash,
+            timestampMillis = dto.timestamp_millis,
+            isOutgoing = (dto.sender_id == localUserId),
+            syncStatus = SyncStatus.SENT
+        )
+        messageDao.upsertMessage(entity)
+        chatDao.updateLastActivity(chatId = dto.chat_id, lastActivityMillis = dto.timestamp_millis)
     }
 
     suspend fun markMessageDelivered(messageId: String) {
@@ -193,9 +259,9 @@ class MessengerRepository(
         )
     }
 
-    suspend fun editMessage(chatId: String, messageId: String, newPlainText: String) {
+    suspend fun editMessage(chatId: String, messageId: String, newPlainText: String): Pair<String, String>? {
         val trimmed = newPlainText.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty()) return null
 
         val customKey = keyStore.getKey(chatId)
         val cipherText = messageCipher.encrypt(trimmed, customKey)
@@ -207,6 +273,30 @@ class MessengerRepository(
             baseHash = baseHash,
             syncStatus = SyncStatus.PENDING
         )
+        return cipherText to baseHash
+    }
+
+    suspend fun syncChatMessagesFromServer(
+        chatId: String,
+        serverMessages: List<com.hamav.messenger.data.remote.RemoteMessageDto>,
+        localUserId: String
+    ) {
+        val localMessages = messageDao.observeMessagesByChat(chatId).first()
+        val serverIds = serverMessages.map { it.message_id }.toSet()
+
+        localMessages
+            .filter { it.syncStatus == SyncStatus.SENT && it.id !in serverIds }
+            .forEach { deletedMsg ->
+                messageDao.deleteMessageById(deletedMsg.id)
+            }
+
+        val localById = localMessages.associateBy { it.id }
+        serverMessages.forEach { dto ->
+            val existing = localById[dto.message_id]
+            if (existing == null || existing.cipherText != dto.cipher_text) {
+                upsertServerMessage(dto = dto, localUserId = localUserId)
+            }
+        }
     }
 
     suspend fun deleteMessage(messageId: String) {

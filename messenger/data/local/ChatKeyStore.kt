@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.update
 
 class ChatKeyStore(context: Context) {
     private val prefs = context.applicationContext
-        .getSharedPreferences("hamav_chat_keys", Context.MODE_PRIVATE)
+        .getSharedPreferences("chat_keys", Context.MODE_PRIVATE)
 
     private val keysByChatId = MutableStateFlow<Map<String, String>>(loadAllKeys())
 
@@ -27,5 +27,9 @@ class ChatKeyStore(context: Context) {
         keysByChatId.update { current ->
             if (key.isNullOrEmpty()) current - chatId else current + (chatId to key)
         }
+    }
+    fun clearAllKeys() {
+        prefs.edit { clear() }
+        keysByChatId.value = emptyMap()
     }
 }

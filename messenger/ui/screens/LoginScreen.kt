@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -25,12 +26,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.hamav.messenger.R
 import com.hamav.messenger.ui.components.AmbientBackdrop
 import com.hamav.messenger.ui.components.GlassSurface
+import com.hamav.messenger.ui.theme.AppLanguage
+import com.hamav.messenger.ui.theme.AppLocaleManager
 import com.hamav.messenger.ui.theme.LocalAppearance
 
 @Composable
@@ -42,12 +46,16 @@ fun LoginScreen(
     modifier: Modifier = Modifier
 ) {
     val appearance = LocalAppearance.current
+    val context = LocalContext.current
+    val currentLanguage = remember { AppLocaleManager.getCurrentLanguage(context) }
+
     var isRegisterMode by remember { mutableStateOf(false) }
     var login by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
-    val errorMessage = stringResource(R.string.notIdenticalPasswords)
+
+    val passwordsMismatchText = stringResource(R.string.notIdenticalPasswords)
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedTextColor = appearance.primaryTextColor,
@@ -63,13 +71,43 @@ fun LoginScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
                 .imePadding()
-                .padding(horizontal = 24.dp),
-            contentAlignment = Alignment.Center
+                .padding(horizontal = 24.dp)
         ) {
+            // Переключатель языка в верхней части экрана
             GlassSurface(
                 style = appearance.cardGlassStyle(),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AppLanguage.entries.forEach { lang ->
+                        FilterChip(
+                            selected = currentLanguage == lang,
+                            onClick = { AppLocaleManager.setLanguage(context, lang) },
+                            label = {
+                                Text(
+                                    text = stringResource(lang.labelResId),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Основная карточка входа / регистрации
+            GlassSurface(
+                style = appearance.cardGlassStyle(),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier
@@ -79,7 +117,11 @@ fun LoginScreen(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = if (isRegisterMode) stringResource(R.string.registration) else stringResource(R.string.enterText),
+                        text = if (isRegisterMode) {
+                            stringResource(R.string.registration)
+                        } else {
+                            stringResource(R.string.enterText)
+                        },
                         style = MaterialTheme.typography.headlineMedium,
                         color = appearance.primaryTextColor
                     )
@@ -91,15 +133,17 @@ fun LoginScreen(
                             selected = !isRegisterMode,
                             onClick = {
                                 isRegisterMode = false
+                                confirmPassword = ""
                                 localError = null
                                 onClearError()
                             },
-                            label = { Text(stringResource(R.string.enterText)) }
+                            label = { Text(stringResource(R.string.enter)) }
                         )
                         FilterChip(
                             selected = isRegisterMode,
                             onClick = {
                                 isRegisterMode = true
+                                confirmPassword = ""
                                 localError = null
                                 onClearError()
                             },
@@ -146,6 +190,7 @@ fun LoginScreen(
                             onValueChange = {
                                 confirmPassword = it
                                 localError = null
+                                onClearError()
                             },
                             label = { Text(stringResource(R.string.repeatPassword)) },
                             colors = fieldColors,
@@ -161,7 +206,7 @@ fun LoginScreen(
                         Text(
                             text = displayedError,
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFF87171)
+                            color = appearance.warningColor
                         )
                     }
 
@@ -170,13 +215,16 @@ fun LoginScreen(
                     Button(
                         onClick = {
                             if (isRegisterMode) {
-                                if (password != confirmPassword) {
-                                    localError = errorMessage
+                                if (password.trim() != confirmPassword.trim()) {
+                                    localError = passwordsMismatchText
                                 } else {
-                                    onRegisterClick(login, password)
+                                    localError = null
+                                    onRegisterClick(login.trim(), password.trim())
                                 }
                             } else {
-                                onLoginClick(login, password)
+                                localError = null
+                                onLoginClick(login.trim(), password.trim())
+
                             }
                         },
                         colors = ButtonDefaults.buttonColors(
@@ -185,10 +233,17 @@ fun LoginScreen(
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(if (isRegisterMode) stringResource(R.string.createAccount) else stringResource(R.string.enter))
+                        Text(
+                            text = if (isRegisterMode) {
+                                stringResource(R.string.createAccount)
+                            } else {
+                                stringResource(R.string.enter)
+                            }
+                        )
                     }
                 }
             }
         }
     }
+
 }

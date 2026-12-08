@@ -2,14 +2,23 @@ package com.hamav.messenger.data.local
 
 import android.content.Context
 import androidx.core.content.edit
+import com.hamav.messenger.R
 import com.hamav.messenger.crypto.BaseHashGenerator
+import java.security.SecureRandom
 
 data class UserProfile(
+    val userId: String,
     val username: String,
     val firstName: String = "",
     val lastName: String = "",
     val bio: String = ""
-)
+) {
+    val displayName: String
+        get() = listOf(firstName, lastName)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+            .ifBlank { username }
+}
 
 sealed interface AuthResult {
     data class Success(val profile: UserProfile) : AuthResult
@@ -17,57 +26,71 @@ sealed interface AuthResult {
 }
 
 class AuthStore(context: Context) {
-    private val prefs = context.applicationContext
-        .getSharedPreferences("hamav_auth", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext
+        .getSharedPreferences("messenger_auth", Context.MODE_PRIVATE)
+
+    private val random = SecureRandom()
+
+    fun isUsernameValid(username: String): Boolean =
+        USERNAME_REGEX.matches(username)
 
     fun getCurrentProfile(): UserProfile? {
-        val username = prefs.getString(KEY_CURRENT_USER, null) ?: return null
-        val key = username.lowercase()
+        val userId = prefs.getString(KEY_CURRENT_USER_ID, null) ?: return null
+        val username = prefs.getString("${userId}_username", null) ?: return null
         return UserProfile(
+            userId = userId,
             username = username,
-            firstName = prefs.getString("${key}_first_name", "") ?: "",
-            lastName = prefs.getString("${key}_last_name", "") ?: "",
-            bio = prefs.getString("${key}_bio", "") ?: ""
+            firstName = prefs.getString("${userId}_first_name", "") ?: "",
+            lastName = prefs.getString("${userId}_last_name", "") ?: "",
+            bio = prefs.getString("${userId}_bio", "") ?: ""
         )
     }
 
-    fun register(rawLogin: String, rawPassword: String): AuthResult {
-        val login = rawLogin.trim()
+    fun register(rawUsername: String, rawPassword: String): AuthResult {
+        val username = rawUsername.trim()
         val password = rawPassword.trim()
 
-        if (login.length < 3) return AuthResult.Error("Логин должен содержать минимум 3 символа")
-        if (password.length < 4) return AuthResult.Error("Пароль должен содержать минимум 4 символа")
-
-        val key = login.lowercase()
-        if (prefs.contains("$USER_PREFIX$key")) {
-            return AuthResult.Error("Пользователь с таким логином уже существует")
+        if (!isUsernameValid(username)) {
+            return AuthResult.Error(appContext.getString(R.string.errInvalidUsername))
+        }
+        if (password.length < 4) {
+            return AuthResult.Error(appContext.getString(R.string.errShortPassword))
         }
 
+        val lookupKey = "$USERNAME_LOOKUP_PREFIX${username.lowercase()}"
+        if (prefs.contains(lookupKey)) {
+            return AuthResult.Error(appContext.getString(R.string.errUsernameTaken))
+        }
+
+        val userId = generateUniqueUserId()
         prefs.edit {
-            putString("$USER_PREFIX$key", hashPassword(login, password))
-            putString("${key}_first_name", login)
-            putString(KEY_CURRENT_USER, login)
+            putString(lookupKey, userId)
+            putString("${userId}_username", username)
+            putString("${userId}_password_hash", hashPassword(userId, password))
+            putString("${userId}_first_name", username)
+            putString(KEY_CURRENT_USER_ID, userId)
         }
         return AuthResult.Success(getCurrentProfile()!!)
     }
 
-    fun login(rawLogin: String, rawPassword: String): AuthResult {
-        val login = rawLogin.trim()
+    fun login(rawUsername: String, rawPassword: String): AuthResult {
+        val username = rawUsername.trim()
         val password = rawPassword.trim()
 
-        if (login.isEmpty() || password.isEmpty()) {
-            return AuthResult.Error("Заполните логин и пароль")
+        if (username.isEmpty() || password.isEmpty()) {
+            return AuthResult.Error(appContext.getString(R.string.errEmptyCredentials))
         }
 
-        val key = login.lowercase()
-        val savedHash = prefs.getString("$USER_PREFIX$key", null)
-            ?: return AuthResult.Error("Пользователь не найден")
+        val userId = prefs.getString("$USERNAME_LOOKUP_PREFIX${username.lowercase()}", null)
+            ?: return AuthResult.Error(appContext.getString(R.string.errUserNotFound))
 
-        if (savedHash != hashPassword(login, password)) {
-            return AuthResult.Error("Неверный пароль")
+        val savedHash = prefs.getString("${userId}_password_hash", null)
+        if (savedHash != hashPassword(userId, password)) {
+            return AuthResult.Error(appContext.getString(R.string.errWrongPassword))
         }
 
-        prefs.edit { putString(KEY_CURRENT_USER, login) }
+        prefs.edit { putString(KEY_CURRENT_USER_ID, userId) }
         return AuthResult.Success(getCurrentProfile()!!)
     }
 
@@ -77,46 +100,69 @@ class AuthStore(context: Context) {
         lastName: String,
         bio: String
     ): AuthResult {
-        val current = getCurrentProfile() ?: return AuthResult.Error("Сессия не найдена")
+        val current = getCurrentProfile()
+            ?: return AuthResult.Error(appContext.getString(R.string.errSessionNotFound))
         val trimmedUser = newUsername.trim()
-        if (trimmedUser.length < 3) {
-            return AuthResult.Error("Юзернейм должен содержать минимум 3 символа")
+
+        if (!isUsernameValid(trimmedUser)) {
+            return AuthResult.Error(appContext.getString(R.string.errInvalidUsername))
         }
 
-        val oldKey = current.username.lowercase()
-        val newKey = trimmedUser.lowercase()
+        val oldLookup = "$USERNAME_LOOKUP_PREFIX${current.username.lowercase()}"
+        val newLookup = "$USERNAME_LOOKUP_PREFIX${trimmedUser.lowercase()}"
 
-        if (oldKey != newKey && prefs.contains("$USER_PREFIX$newKey")) {
-            return AuthResult.Error("Этот юзернейм уже занят")
+        if (oldLookup != newLookup && prefs.contains(newLookup)) {
+            return AuthResult.Error(appContext.getString(R.string.errUsernameTaken))
         }
-
-        val savedPasswordHash = prefs.getString("$USER_PREFIX$oldKey", "") ?: ""
 
         prefs.edit {
-            if (oldKey != newKey) {
-                remove("$USER_PREFIX$oldKey")
-                remove("${oldKey}_first_name")
-                remove("${oldKey}_last_name")
-                remove("${oldKey}_bio")
-                putString("$USER_PREFIX$newKey", savedPasswordHash)
+            if (oldLookup != newLookup) {
+                remove(oldLookup)
+                putString(newLookup, current.userId)
             }
-            putString("${newKey}_first_name", firstName.trim())
-            putString("${newKey}_last_name", lastName.trim())
-            putString("${newKey}_bio", bio.trim())
-            putString(KEY_CURRENT_USER, trimmedUser)
+            putString("${current.userId}_username", trimmedUser)
+            putString("${current.userId}_first_name", firstName.trim())
+            putString("${current.userId}_last_name", lastName.trim())
+            putString("${current.userId}_bio", bio.trim())
         }
         return AuthResult.Success(getCurrentProfile()!!)
     }
 
     fun logout() {
-        prefs.edit { remove(KEY_CURRENT_USER) }
+        prefs.edit { remove(KEY_CURRENT_USER_ID) }
     }
 
-    private fun hashPassword(login: String, password: String): String =
-        BaseHashGenerator.sha256Hex("${login.lowercase()}:$password:hamav_salt_v1")
+    fun saveRemoteSession(profile: UserProfile, passwordHash: String) {
+        val lookupKey = "$USERNAME_LOOKUP_PREFIX${profile.username.lowercase()}"
+        prefs.edit {
+            putString(lookupKey, profile.userId)
+            putString("${profile.userId}_username", profile.username)
+            putString("${profile.userId}_password_hash", passwordHash)
+            putString("${profile.userId}_first_name", profile.firstName)
+            putString("${profile.userId}_last_name", profile.lastName)
+            putString("${profile.userId}_bio", profile.bio)
+            putString(KEY_CURRENT_USER_ID, profile.userId)
+        }
+    }
+
+    private fun generateUniqueUserId(): String {
+        while (true) {
+            val candidate = (1..16)
+                .map { ID_ALPHABET[random.nextInt(ID_ALPHABET.length)] }
+                .joinToString("")
+            if (!prefs.contains("${candidate}_username")) {
+                return candidate
+            }
+        }
+    }
+
+    private fun hashPassword(userId: String, password: String): String =
+        BaseHashGenerator.sha256Hex("$userId:$password:app_salt_v2")
 
     companion object {
-        private const val KEY_CURRENT_USER = "current_user"
-        private const val USER_PREFIX = "user_hash_"
+        private const val KEY_CURRENT_USER_ID = "current_user_id"
+        private const val USERNAME_LOOKUP_PREFIX = "uname_to_id_"
+        private const val ID_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+        private val USERNAME_REGEX = Regex("^[a-zA-Z0-9_](?!.*[._]{2})[a-zA-Z0-9._]{1,22}[a-zA-Z0-9_]$")
     }
 }

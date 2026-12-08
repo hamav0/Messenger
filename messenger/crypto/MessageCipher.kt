@@ -109,6 +109,10 @@ class MessageCipher(
         return SecretKeySpec(keyBytes, "AES")
     }
 
+    fun clearCache() {
+        decryptCache.clear()
+    }
+
     companion object {
         private const val BASE_PREFIX = "BASE:"
         private const val KEY_PREFIX = "ENC:"

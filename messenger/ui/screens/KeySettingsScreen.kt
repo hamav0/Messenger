@@ -73,7 +73,7 @@ fun KeySettingsScreen(
                     IconButton(onClick = onBackClick) {
                         Icon(
                             painter = painterResource(R.drawable.back_button),
-                            contentDescription = stringResource(id = R.string.back_button),
+                            contentDescription = stringResource(id = R.string.backButton),
                             tint = appearance.primaryTextColor
                         )
                     }
@@ -81,7 +81,7 @@ fun KeySettingsScreen(
                     Spacer(modifier = Modifier.width(4.dp))
 
                     Text(
-                        text = stringResource(id = R.string.key_settings_title),
+                        text = stringResource(id = R.string.keySettingsTitle),
                         style = MaterialTheme.typography.titleMedium,
                         color = appearance.primaryTextColor,
                         maxLines = 1,
@@ -146,7 +146,7 @@ fun KeySettingsScreen(
                         onValueChange = { keyDraft = it },
                         placeholder = {
                             Text(
-                                text = stringResource(id = R.string.key_input_hint),
+                                text = stringResource(id = R.string.keyInputHint),
                                 color = appearance.secondaryTextColor
                             )
                         },
@@ -182,7 +182,7 @@ fun KeySettingsScreen(
                             ),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(stringResource(id = R.string.save_key_button))
+                            Text(stringResource(id = R.string.saveKeyButton))
                         }
 
                         OutlinedButton(
@@ -193,7 +193,7 @@ fun KeySettingsScreen(
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                text = stringResource(id = R.string.clear_key_button),
+                                text = stringResource(id = R.string.clearKeyButton),
                                 color = appearance.primaryTextColor
                             )
                         }

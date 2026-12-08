@@ -5,6 +5,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.navigation.NavHostController
@@ -35,14 +36,14 @@ fun MessengerNavHost(
     val messages by viewModel.messages.collectAsState()
     val chatKeys by viewModel.chatKeys.collectAsState()
 
-    val missingKeyLabel = stringResource(id = R.string.key_missing_message)
-    val invalidKeyLabel = stringResource(id = R.string.key_invalid_message)
+    val missingKeyLabel = stringResource(id = R.string.keyMissingMessage)
+    val invalidKeyLabel = stringResource(id = R.string.keyInvalidMessage)
 
     val p2pPeers by viewModel.p2pPeers.collectAsState()
     val isP2pScanning by viewModel.isP2pScanning.collectAsState()
 
     val startDestination: Any = if (userProfile != null) ChatListRoute else LoginRoute
-
+    val remoteUsers by viewModel.remoteUsers.collectAsState()
     NavHost(
         navController = navController,
         startDestination = startDestination,
@@ -53,9 +54,11 @@ fun MessengerNavHost(
                 errorMessage = authError,
                 onClearError = viewModel::clearAuthError,
                 onLoginClick = { login, password ->
-                    if (viewModel.login(login, password)) {
-                        navController.navigate(ChatListRoute) {
-                            popUpTo<LoginRoute> { inclusive = true }
+                    viewModel.loginWithServerFallback(login, password) { success ->
+                        if (success) {
+                            navController.navigate(ChatListRoute) {
+                                popUpTo<LoginRoute> { inclusive = true }
+                            }
                         }
                     }
                 },
@@ -68,6 +71,7 @@ fun MessengerNavHost(
                 }
             )
         }
+
 
         composable<ChatListRoute> {
             MainShellScreen(
@@ -86,11 +90,15 @@ fun MessengerNavHost(
                     viewModel.selectChat(chatId)
                     navController.navigate(KeySettingsRoute(chatId = chatId))
                 },
+                onSelectCustomGlassParams = appearancePreferences::setCustomGlassParams,
                 onCreateChat = viewModel::createChat,
                 onRenameChat = viewModel::renameChat,
                 onDeleteChats = viewModel::deleteChats,
                 onTogglePinChats = viewModel::togglePinChats,
                 onUpdateProfile = viewModel::updateProfile,
+                remoteUsers = remoteUsers,
+                onRefreshRemoteUsers = viewModel::refreshRemoteUsers,
+                onCreateServerChat = viewModel::startServerChatWithUser,
                 onLogoutClick = {
                     viewModel.logout()
                     navController.navigate(LoginRoute) {
@@ -105,7 +113,8 @@ fun MessengerNavHost(
                 onSelectAccentColor = appearancePreferences::setAccentColor,
                 onSelectCustomAccentColor = appearancePreferences::setCustomAccentColor,
                 onSelectWarningColor = appearancePreferences::setWarningColor,
-                onSelectCustomWarningColor = appearancePreferences::setCustomWarningColor
+                onSelectCustomWarningColor = appearancePreferences::setCustomWarningColor,
+                onSelectTimeFormat = appearancePreferences::setUse24HourFormat
             )
         }
 
@@ -114,14 +123,24 @@ fun MessengerNavHost(
             LaunchedEffect(route.chatId) {
                 viewModel.selectChat(route.chatId)
             }
-
             val currentKey = chatKeys[route.chatId]
             val safetyEmojis by viewModel.activeP2pSafetyEmojis.collectAsState()
             val currentChat = selectedChat ?: chats.find { it.id == route.chatId }
+            val remoteUsers by viewModel.remoteUsers.collectAsState()
+            val peerUser = remember(currentChat?.id, remoteUsers) {
+                val id = currentChat?.id ?: return@remember null
+                if (id.startsWith("srv_")) {
+                    val myId = userProfile?.userId
+                    val peerId = id.removePrefix("srv_").split("_").firstOrNull { it != myId }
+                    remoteUsers.find { it.user_id == peerId }
+                } else null
+            }
             if (currentChat != null) {
                 key(currentKey) {
                     ChatDetailScreen(
                         chat = currentChat,
+                        peerUsername = peerUser?.username,
+                        peerBio = peerUser?.bio,
                         messages = messages,
                         safetyEmojis = safetyEmojis,
                         displayTextForItem = { item ->

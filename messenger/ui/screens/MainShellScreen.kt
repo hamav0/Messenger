@@ -1,6 +1,7 @@
 package com.hamav.messenger.ui.screens
 
 import android.Manifest
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateDpAsState
@@ -12,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -44,7 +47,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -64,50 +69,31 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.activity.compose.BackHandler
 import com.hamav.messenger.R
 import com.hamav.messenger.data.local.UserProfile
 import com.hamav.messenger.data.p2p.DiscoveredPeer
+import com.hamav.messenger.data.remote.RemoteUserDto
 import com.hamav.messenger.model.ChatItem
 import com.hamav.messenger.ui.components.AmbientBackdrop
 import com.hamav.messenger.ui.components.GlassSurface
 import com.hamav.messenger.ui.components.LocalHazeState
 import com.hamav.messenger.ui.theme.AccentColorPreset
 import com.hamav.messenger.ui.theme.BackdropPreset
+import com.hamav.messenger.ui.theme.CustomGlassParams
 import com.hamav.messenger.ui.theme.GlassMode
 import com.hamav.messenger.ui.theme.LocalAppearance
 import com.hamav.messenger.ui.theme.TextColorPreset
 import com.hamav.messenger.ui.theme.WarningColorPreset
 import dev.chrisbanes.haze.hazeSource
 
-private data class MockDirectoryUser(
-    val username: String,
-    val fullName: String,
-    val bio: String
-)
-
-private val mockDirectoryUsers = listOf(
-    MockDirectoryUser("alex_dev", "Алексей Смирнов", "Android & Kotlin разработчик"),
-    MockDirectoryUser("elena_ui", "Елена Волкова", "UI/UX дизайнер, люблю Liquid Glass"),
-    MockDirectoryUser("max_sec", "Максим Орлов", "Специалист по криптографии AES-256"),
-    MockDirectoryUser("kate_pm", "Екатерина Лебедева", "Продакт-менеджер"),
-    MockDirectoryUser("dmitry_go", "Дмитрий Козлов", "Backend & распределённые системы"),
-    MockDirectoryUser("anna_qa", "Анна Морозова", "QA-инженер мобильных приложений"),
-    MockDirectoryUser("igor_net", "Игорь Соколов", "Сетевая безопасность и протоколы"),
-    MockDirectoryUser("maria_art", "Мария Новикова", "Векторная графика и иконки"),
-    MockDirectoryUser("sergey_db", "Сергей Попов", "Архитектор баз данных Room / SQL"),
-    MockDirectoryUser("olga_hr", "Ольга Васильева", "Координатор команды разработки"),
-    MockDirectoryUser("pavel_cpp", "Павел Зайцев", "Низкоуровневая оптимизация и шейдеры"),
-    MockDirectoryUser("nina_doc", "Нина Павлова", "Технический писатель и локализация"),
-    MockDirectoryUser("artem_ios", "Артём Семёнов", "Кроссплатформенный дизайн-ревьюер"),
-    MockDirectoryUser("denis_ops", "Денис Фёдоров", "DevOps и CI/CD автоматизация")
-)
-
 @Composable
 fun MainShellScreen(
     chats: List<ChatItem>,
     userProfile: UserProfile?,
     profileError: String?,
+    remoteUsers: List<RemoteUserDto> = emptyList(),
+    onRefreshRemoteUsers: () -> Unit = {},
+    onCreateServerChat: (RemoteUserDto, String?) -> Unit = { _, _ -> },
     p2pPeers: List<DiscoveredPeer> = emptyList(),
     isP2pScanning: Boolean = false,
     onToggleP2pScan: () -> Unit = {},
@@ -128,11 +114,12 @@ fun MainShellScreen(
     onSelectAccentColor: (AccentColorPreset) -> Unit,
     onSelectCustomAccentColor: (Color) -> Unit,
     onSelectWarningColor: (WarningColorPreset) -> Unit,
-    onSelectCustomWarningColor: (Color) -> Unit
+    onSelectCustomGlassParams: (CustomGlassParams) -> Unit = {},
+    onSelectCustomWarningColor: (Color) -> Unit,
+    onSelectTimeFormat: (Boolean) -> Unit = {}
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
-    // Возврат на вкладку «Чаты» при системном жесте «Назад» с вкладок Создать / Вид / Профиль
     BackHandler(enabled = selectedTab != 0) {
         selectedTab = 0
     }
@@ -141,7 +128,14 @@ fun MainShellScreen(
     val bottomDockPadding = navBarBottom + 84.dp
 
     AmbientBackdrop {
-        Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            val isWideScreen = maxWidth >= 600.dp
+            val contentMaxWidth = if (isWideScreen) 720.dp else maxWidth
+            val dockMaxWidth = if (isWideScreen) 540.dp else maxWidth
+
             when (selectedTab) {
                 0 -> ChatListScreen(
                     chats = chats,
@@ -154,6 +148,12 @@ fun MainShellScreen(
                 )
 
                 1 -> CreateChatByUsersScreen(
+                    remoteUsers = remoteUsers,
+                    onRefreshRemoteUsers = onRefreshRemoteUsers,
+                    onCreateServerChat = { user, key ->
+                        onCreateServerChat(user, key)
+                        selectedTab = 0
+                    },
                     p2pPeers = p2pPeers,
                     isP2pScanning = isP2pScanning,
                     onToggleP2pScan = onToggleP2pScan,
@@ -161,10 +161,7 @@ fun MainShellScreen(
                         onConnectPeer(endpointId)
                         selectedTab = 0
                     },
-                    onCreateChatWithUser = { title, key ->
-                        onCreateChat(title, key)
-                        selectedTab = 0
-                    },
+                    contentMaxWidth = contentMaxWidth,
                     bottomBarPadding = bottomDockPadding
                 )
 
@@ -180,7 +177,10 @@ fun MainShellScreen(
                     onSelectCustomAccentColor = onSelectCustomAccentColor,
                     onSelectWarningColor = onSelectWarningColor,
                     onSelectCustomWarningColor = onSelectCustomWarningColor,
-                    bottomBarPadding = bottomDockPadding
+                    onSelectCustomGlassParams = onSelectCustomGlassParams,
+                    bottomBarPadding = bottomDockPadding,
+                    onSelectTimeFormat = onSelectTimeFormat,
+                    modifier = Modifier.widthIn(max = contentMaxWidth)
                 )
 
                 3 -> ProfileScreen(
@@ -188,17 +188,18 @@ fun MainShellScreen(
                     errorMessage = profileError,
                     onSaveProfile = onUpdateProfile,
                     onLogoutClick = onLogoutClick,
+                    contentMaxWidth = contentMaxWidth,
                     bottomBarPadding = bottomDockPadding
                 )
             }
 
-            // Нижняя стеклянная панель навигации с плавно перетекающей капсулой
             FloatingLiquidNavBar(
                 selectedTab = selectedTab,
                 onTabSelected = { selectedTab = it },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
+                    .widthIn(max = dockMaxWidth)
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             )
@@ -208,18 +209,37 @@ fun MainShellScreen(
 
 @Composable
 private fun CreateChatByUsersScreen(
+    remoteUsers: List<RemoteUserDto>,
+    onRefreshRemoteUsers: () -> Unit,
+    onCreateServerChat: (RemoteUserDto, String?) -> Unit,
     p2pPeers: List<DiscoveredPeer>,
     isP2pScanning: Boolean,
     onToggleP2pScan: () -> Unit,
     onConnectPeer: (String) -> Unit,
-    onCreateChatWithUser: (title: String, initialKey: String?) -> Unit,
+    contentMaxWidth: Dp,
     bottomBarPadding: Dp
 ) {
     val appearance = LocalAppearance.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val hazeState = LocalHazeState.current
     var initialKey by remember { mutableStateOf("") }
+    var searchQuery by remember { mutableStateOf("") }
 
+    LaunchedEffect(Unit) {
+        onRefreshRemoteUsers()
+    }
+
+    val filteredRemoteUsers = remember(remoteUsers, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) {
+            remoteUsers
+        } else {
+            remoteUsers.filter { user ->
+                user.username.contains(q, ignoreCase = true) ||
+                        user.displayName.contains(q, ignoreCase = true)
+            }
+        }
+    }
     val requiredPermissions = arrayOf(
         Manifest.permission.BLUETOOTH_SCAN,
         Manifest.permission.BLUETOOTH_ADVERTISE,
@@ -233,10 +253,14 @@ private fun CreateChatByUsersScreen(
             onToggleP2pScan()
         }
     }
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
+                .widthIn(max = contentMaxWidth)
                 .then(if (hazeState != null) Modifier.hazeSource(hazeState) else Modifier),
             contentPadding = PaddingValues(
                 top = statusBarTop + 80.dp,
@@ -246,7 +270,112 @@ private fun CreateChatByUsersScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-// Блок P2P-обмена по Bluetooth / Wi-Fi
+// 1. Поиск пользователей из MySQL
+            item {
+                GlassSurface(
+                    style = appearance.cardGlassStyle(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.mysqlSearchTitle),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = appearance.primaryTextColor,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = onRefreshRemoteUsers) {
+                                Text(
+                                    text = stringResource(R.string.refreshAction),
+                                    color = appearance.accentColor
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = {
+                                Text(
+                                    text = stringResource(R.string.searchUserHint),
+                                    color = appearance.secondaryTextColor
+                                )
+                            },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = appearance.primaryTextColor),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = appearance.primaryTextColor,
+                                unfocusedTextColor = appearance.primaryTextColor,
+                                focusedBorderColor = appearance.accentColor,
+                                unfocusedBorderColor = appearance.secondaryTextColor.copy(alpha = 0.4f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = initialKey,
+                            onValueChange = { initialKey = it },
+                            placeholder = {
+                                Text(
+                                    text = stringResource(R.string.keyInputHint),
+                                    color = appearance.secondaryTextColor
+                                )
+                            },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = appearance.primaryTextColor),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = appearance.primaryTextColor,
+                                unfocusedTextColor = appearance.primaryTextColor,
+                                focusedBorderColor = appearance.accentColor,
+                                unfocusedBorderColor = appearance.secondaryTextColor.copy(alpha = 0.4f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+// 2. Найденные пользователи из базы MySQL
+            items(filteredRemoteUsers, key = { it.user_id }) { remoteUser ->
+                GlassSurface(
+                    style = appearance.cardGlassStyle(),
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        onCreateServerChat(remoteUser, initialKey.takeIf { it.isNotBlank() })
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = remoteUser.displayName,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = appearance.primaryTextColor
+                            )
+                            Text(
+                                text = "@${remoteUser.username}" + if (remoteUser.bio.isNotBlank()) " • ${remoteUser.bio}" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = appearance.accentColor
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Icon(
+                            painter = painterResource(R.drawable.add),
+                            contentDescription = stringResource(R.string.startChat),
+                            tint = appearance.accentColor,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
+// 3. Блок P2P-обмена по Bluetooth / Wi-Fi Direct
             item {
                 GlassSurface(
                     style = appearance.cardGlassStyle(),
@@ -257,12 +386,12 @@ private fun CreateChatByUsersScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "P2P обмен рядом (Bluetooth / Wi-Fi)",
+                            text = stringResource(R.string.p2pNearbyTitle),
                             style = MaterialTheme.typography.titleSmall,
                             color = appearance.primaryTextColor
                         )
                         Text(
-                            text = "Защищённый канал ECDH P-256 + AES-256-GCM. История сохраняется на обоих устройствах.",
+                            text = stringResource(R.string.p2pNearbyDescription),
                             style = MaterialTheme.typography.bodySmall,
                             color = appearance.secondaryTextColor
                         )
@@ -280,12 +409,16 @@ private fun CreateChatByUsersScreen(
                             ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(if (isP2pScanning) "Остановить поиск устройств" else "Найти устройства рядом")
+                            Text(
+                                text = stringResource(
+                                    if (isP2pScanning) R.string.p2pStopScan else R.string.p2pStartScan
+                                )
+                            )
                         }
                     }
                 }
             }
-// Найденные устройства рядом
+// 4. Найденные P2P-устройства рядом
             items(p2pPeers, key = { it.endpointId }) { peer ->
                 GlassSurface(
                     style = appearance.cardGlassStyle(),
@@ -309,7 +442,9 @@ private fun CreateChatByUsersScreen(
                                 color = appearance.primaryTextColor
                             )
                             Text(
-                                text = if (peer.isConnected) "Подключено (ECDH активен)" else "Нажмите для подключения",
+                                text = stringResource(
+                                    if (peer.isConnected) R.string.p2pConnectedStatus else R.string.p2pTapToConnect
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (peer.isConnected) appearance.accentColor else appearance.secondaryTextColor
                             )
@@ -324,87 +459,13 @@ private fun CreateChatByUsersScreen(
                     }
                 }
             }
-// Поле ключа для локальных тестовых чатов
-            item {
-                GlassSurface(
-                    style = appearance.cardGlassStyle(),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = stringResource(R.string.key_input_hint),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = appearance.secondaryTextColor
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = initialKey,
-                            onValueChange = { initialKey = it },
-                            placeholder = {
-                                Text(
-                                    text = stringResource(R.string.enterKey),
-                                    color = appearance.secondaryTextColor
-                                )
-                            },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = appearance.primaryTextColor),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = appearance.primaryTextColor,
-                                unfocusedTextColor = appearance.primaryTextColor,
-                                focusedBorderColor = appearance.accentColor,
-                                unfocusedBorderColor = appearance.secondaryTextColor.copy(alpha = 0.4f)
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            }
-// Список условных пользователей для локального создания чата
-            items(mockDirectoryUsers) { user ->
-                GlassSurface(
-                    style = appearance.cardGlassStyle(),
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        onCreateChatWithUser(
-                            user.fullName,
-                            initialKey.takeIf { it.isNotBlank() }
-                        )
-                    }
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = user.fullName,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = appearance.primaryTextColor
-                            )
-                            Text(
-                                text = "@${user.username} • ${user.bio}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = appearance.secondaryTextColor
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Icon(
-                            painter = painterResource(R.drawable.add),
-                            contentDescription = stringResource(R.string.startChat),
-                            tint = appearance.accentColor,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-            }
         }
         GlassSurface(
             style = appearance.cardGlassStyle(),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
+                .widthIn(max = contentMaxWidth)
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
@@ -428,6 +489,7 @@ private fun ProfileScreen(
     errorMessage: String?,
     onSaveProfile: (username: String, firstName: String, lastName: String, bio: String) -> Boolean,
     onLogoutClick: () -> Unit,
+    contentMaxWidth: Dp,
     bottomBarPadding: Dp
 ) {
     val appearance = LocalAppearance.current
@@ -446,108 +508,123 @@ private fun ProfileScreen(
         unfocusedLabelColor = appearance.secondaryTextColor,
         cursorColor = appearance.accentColor
     )
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .then(if (hazeState != null) Modifier.hazeSource(hazeState) else Modifier)
-            .statusBarsPadding()
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomBarPadding),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
     ) {
-        GlassSurface(
-            style = appearance.cardGlassStyle(),
-            modifier = Modifier.fillMaxWidth()
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = contentMaxWidth)
+                .then(if (hazeState != null) Modifier.hazeSource(hazeState) else Modifier)
+                .statusBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomBarPadding),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text(
-                text = stringResource(R.string.accountProfile),
-                style = MaterialTheme.typography.titleLarge,
-                color = appearance.primaryTextColor,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-            )
-        }
-        GlassSurface(
-            style = appearance.cardGlassStyle(),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            GlassSurface(
+                style = appearance.cardGlassStyle(),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = { username = it; savedBanner = false },
-                    label = { Text(stringResource(R.string.username)) },
-                    colors = fieldColors,
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                Text(
+                    text = stringResource(R.string.accountProfile),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = appearance.primaryTextColor,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                 )
-                OutlinedTextField(
-                    value = firstName,
-                    onValueChange = { firstName = it; savedBanner = false },
-                    label = { Text(stringResource(R.string.firstname)) },
-                    colors = fieldColors,
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = lastName,
-                    onValueChange = { lastName = it; savedBanner = false },
-                    label = { Text(stringResource(R.string.secondName)) },
-                    colors = fieldColors,
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                HorizontalDivider(color = appearance.secondaryTextColor.copy(alpha = 0.25f))
-                OutlinedTextField(
-                    value = bio,
-                    onValueChange = { bio = it; savedBanner = false },
-                    label = { Text(stringResource(R.string.description)) },
-                    colors = fieldColors,
-                    minLines = 2,
-                    maxLines = 4,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                HorizontalDivider(color = appearance.secondaryTextColor.copy(alpha = 0.25f))
-                if (!errorMessage.isNullOrEmpty()) {
-                    Text(
-                        text = errorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = appearance.warningColor
-                    )
-                }
-                if (savedBanner) {
-                    Text(
-                        text = stringResource(R.string.profileChangeSuccess),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = appearance.accentColor
-                    )
-                }
-                Button(
-                    onClick = {
-                        savedBanner = onSaveProfile(username, firstName, lastName, bio)
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = appearance.accentColor,
-                        contentColor = Color(0xFF0D1117)
-                    ),
-                    modifier = Modifier.fillMaxWidth()
+            }
+            GlassSurface(
+                style = appearance.cardGlassStyle(),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(stringResource(R.string.saceChanges))
-                }
-                OutlinedButton(
-                    onClick = onLogoutClick,
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = appearance.warningColor
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = { username = it; savedBanner = false },
+                        label = { Text(stringResource(R.string.username)) },
+                        colors = fieldColors,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = firstName,
+                        onValueChange = { firstName = it; savedBanner = false },
+                        label = { Text(stringResource(R.string.firstname)) },
+                        colors = fieldColors,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = lastName,
+                        onValueChange = { lastName = it; savedBanner = false },
+                        label = { Text(stringResource(R.string.secondName)) },
+                        colors = fieldColors,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    HorizontalDivider(color = appearance.secondaryTextColor.copy(alpha = 0.25f))
+                    OutlinedTextField(
+                        value = bio,
+                        onValueChange = { bio = it; savedBanner = false },
+                        label = { Text(stringResource(R.string.description)) },
+                        colors = fieldColors,
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    HorizontalDivider(color = appearance.secondaryTextColor.copy(alpha = 0.25f))
+                    if (!errorMessage.isNullOrEmpty()) {
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = appearance.warningColor
+                        )
+                    }
+                    if (savedBanner) {
+                        Text(
+                            text = stringResource(R.string.profileChangeSuccess),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = appearance.accentColor
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            savedBanner = onSaveProfile(username, firstName, lastName, bio)
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = appearance.accentColor,
+                            contentColor = Color(0xFF0D1117)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.saveChanges))
+                    }
+                    OutlinedButton(
+                        onClick = onLogoutClick,
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = appearance.warningColor
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = stringResource(R.string.logoff),
+                            color = appearance.warningColor
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+
                     Text(
-                        text = stringResource(R.string.logoff),
-                        color = appearance.warningColor
+                        text = stringResource(R.string.creditsFooter),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = appearance.secondaryTextColor.copy(alpha = 0.65f),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }

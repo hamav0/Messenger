@@ -8,7 +8,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
@@ -28,6 +31,8 @@ import dev.chrisbanes.haze.hazeEffect
 private const val PRISM_LENS_SHADER = """
     uniform shader content;
     uniform float2 resolution;
+    uniform float pullStrength;
+    uniform float dispersionStrength;
 
     float sdRoundedBox(float2 p, float2 b, float r) {
         float2 q = abs(p) - b + r;
@@ -45,9 +50,8 @@ private const val PRISM_LENS_SHADER = """
 
         float2 toCenter = -normalize(p + 0.0001);
 
-        // Сильное стягивание фона к центру у краёв + выраженная RGB-дисперсия как на референсе
-        float pull = rim * 34.0;
-        float dispersion = rim * 14.0;
+        float pull = rim * pullStrength;
+        float dispersion = rim * dispersionStrength;
 
         float2 coordG = clamp(fragCoord + toCenter * pull, float2(0.0), resolution - 1.0);
         float2 coordR = clamp(coordG + toCenter * dispersion, float2(0.0), resolution - 1.0);
@@ -75,19 +79,26 @@ fun GlassSurface(
 
     val prismShader = remember { RuntimeShader(PRISM_LENS_SHADER) }
 
-    val glassFillBrush = if (glassMode == GlassMode.OFF) {
+    val isOffMode = glassMode == GlassMode.OFF
+    val usePrism = glassMode == GlassMode.REFRACTION_LENS ||
+            (glassMode == GlassMode.CUSTOM && (appearance.customGlassParams.refractionPull > 0f || appearance.customGlassParams.dispersion > 0f))
+
+    val pullValue = if (glassMode == GlassMode.CUSTOM) appearance.customGlassParams.refractionPull else 34f
+    val dispersionValue = if (glassMode == GlassMode.CUSTOM) appearance.customGlassParams.dispersion else 14f
+
+    val glassFillBrush = if (isOffMode) {
         Brush.verticalGradient(
             colors = listOf(
-                appearance.activeBaseColor.copy(alpha = 0.88f),
-                appearance.activeBaseColor.copy(alpha = 0.94f)
+                appearance.activeBaseColor.copy(alpha = 0.90f),
+                appearance.activeBaseColor.copy(alpha = 0.96f)
             )
         )
     } else {
         Brush.linearGradient(
             colors = listOf(
-                style.tintColor.copy(alpha = style.tintAlpha * 1.25f),
-                style.tintColor.copy(alpha = style.tintAlpha * 0.45f),
-                style.tintColor.copy(alpha = style.tintAlpha * 1.0f)
+                style.tintColor.copy(alpha = (style.tintAlpha * 1.25f).coerceAtMost(0.65f)),
+                style.tintColor.copy(alpha = (style.tintAlpha * 0.45f).coerceAtMost(0.45f)),
+                style.tintColor.copy(alpha = (style.tintAlpha * 1.0f).coerceAtMost(0.55f))
             ),
             start = Offset.Zero,
             end = Offset(800f, 800f)
@@ -102,14 +113,15 @@ fun GlassSurface(
         )
     )
 
-    val blurModifier = if (hazeState != null && glassMode != GlassMode.OFF) {
-        val effectiveBlur = if (glassMode == GlassMode.REFRACTION_LENS) 4.dp else style.blurRadius.dp
+    val blurModifier = if (hazeState != null && !isOffMode) {
+        val rawBlur = if (glassMode == GlassMode.REFRACTION_LENS) 4.dp else style.blurRadius.dp
+        val effectiveBlur = if (rawBlur <= 0.dp) 0.1.dp else rawBlur
         Modifier.hazeEffect(
             state = hazeState,
             style = HazeStyle(
                 backgroundColor = appearance.activeBaseColor,
                 tints = listOf(
-                    HazeTint(style.tintColor.copy(alpha = style.tintAlpha))
+                    HazeTint(style.tintColor.copy(alpha = style.tintAlpha.coerceAtMost(0.5f)))
                 ),
                 blurRadius = effectiveBlur,
                 noiseFactor = if (effectiveBlur > 15.dp) 0.04f else 0f
@@ -118,22 +130,24 @@ fun GlassSurface(
     } else {
         Modifier
     }
+    var boxWidth by remember { mutableFloatStateOf(0f) }
+    var boxHeight by remember { mutableFloatStateOf(0f) }
 
-    val prismParentModifier = if (glassMode == GlassMode.REFRACTION_LENS) {
+    val prismParentModifier = if (usePrism) {
         Modifier
             .onSizeChanged { size ->
-                if (size.width > 0 && size.height > 0) {
-                    prismShader.setFloatUniform(
-                        "resolution",
-                        size.width.toFloat(),
-                        size.height.toFloat()
-                    )
-                }
+                boxWidth = size.width.toFloat()
+                boxHeight = size.height.toFloat()
             }
             .graphicsLayer {
-                renderEffect = RenderEffect
-                    .createRuntimeShaderEffect(prismShader, "content")
-                    .asComposeRenderEffect()
+                if (boxWidth > 0f && boxHeight > 0f) {
+                    prismShader.setFloatUniform("resolution", boxWidth, boxHeight)
+                    prismShader.setFloatUniform("pullStrength", pullValue)
+                    prismShader.setFloatUniform("dispersionStrength", dispersionValue)
+                    renderEffect = RenderEffect
+                        .createRuntimeShaderEffect(prismShader, "content")
+                        .asComposeRenderEffect()
+                }
             }
     } else {
         Modifier
@@ -155,13 +169,11 @@ fun GlassSurface(
             )
             .then(clickableModifier)
     ) {
-        // Родительский узел с призматическим шейдером: получает на вход уже захваченный Haze фон!
         Box(
             modifier = Modifier
                 .matchParentSize()
                 .then(prismParentModifier)
         ) {
-            // Дочерний узел с захватом фона через Haze
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -169,7 +181,7 @@ fun GlassSurface(
                     .background(brush = glassFillBrush, shape = style.shape)
                     .drawWithContent {
                         drawContent()
-                        if (glassMode != GlassMode.OFF) {
+                        if (!isOffMode) {
                             drawRect(
                                 brush = Brush.verticalGradient(
                                     colors = listOf(
@@ -185,7 +197,6 @@ fun GlassSurface(
             )
         }
 
-        // Чёткий контент поверх стекла без какого-либо искажения
         Box(content = content)
     }
 }

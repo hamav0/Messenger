@@ -58,15 +58,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import com.hamav.messenger.R
 import com.hamav.messenger.crypto.BaseHashGenerator
 import com.hamav.messenger.crypto.MessageCipher
 import com.hamav.messenger.model.ChatItem
 import com.hamav.messenger.model.MessageItem
 import com.hamav.messenger.model.SyncStatus
-import com.hamav.messenger.model.formatChatDate
+import com.hamav.messenger.model.formatChatDateSeparator
+import com.hamav.messenger.model.formatMessageTime
+import com.hamav.messenger.model.getMessageLocalDate
 import com.hamav.messenger.ui.components.AmbientBackdrop
 import com.hamav.messenger.ui.components.GlassSurface
 import com.hamav.messenger.ui.components.LocalHazeState
@@ -162,6 +166,8 @@ val sampleMessages = listOf(
 @Composable
 fun ChatDetailScreen(
     chat: ChatItem = sampleChat,
+    peerUsername: String? = null,
+    peerBio: String? = null,
     messages: List<MessageItem> = sampleMessages,
     safetyEmojis: String? = null,
     displayTextForItem: (MessageItem) -> String = { it.cipherText },
@@ -182,12 +188,14 @@ fun ChatDetailScreen(
     var messageToEdit by remember { mutableStateOf<Pair<MessageItem, String>?>(null) }
 
     val listState = rememberLazyListState()
-    val missingKeyLabel = stringResource(id = R.string.key_missing_message)
-    val invalidKeyLabel = stringResource(id = R.string.key_invalid_message)
+    val missingKeyLabel = stringResource(id = R.string.keyMissingMessage)
+    val invalidKeyLabel = stringResource(id = R.string.keyInvalidMessage)
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val bottomInsets = WindowInsets.navigationBars.union(WindowInsets.ime)
         .asPaddingValues().calculateBottomPadding()
+    var showPeerInfoDialog by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
@@ -198,347 +206,436 @@ fun ChatDetailScreen(
     AmbientBackdrop(modifier = modifier) {
         val hazeState = LocalHazeState.current
 
-        Box(modifier = Modifier.fillMaxSize()) {
-            LazyColumn(
-                state = listState,
-                reverseLayout = true,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(if (hazeState != null) Modifier.hazeSource(hazeState) else Modifier),
-                contentPadding = PaddingValues(
-                    top = statusBarTop + 76.dp,
-                    bottom = bottomInsets + 76.dp,
-                    start = 16.dp,
-                    end = 16.dp
-                ),
-                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom)
-            ) {
-                items(items = messages.asReversed(), key = { it.id }) { message ->
-                    val resolvedText = displayTextForItem(message)
-                    val isLocked = resolvedText == missingKeyLabel || resolvedText == invalidKeyLabel
-                    var menuExpanded by remember(message.id) { mutableStateOf(false) }
+        androidx.compose.foundation.layout.BoxWithConstraints(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            val isWideScreen = maxWidth >= 600.dp
+            val contentMaxWidth = if (isWideScreen) 720.dp else maxWidth
+            val bubbleMaxWidth = if (isWideScreen) 460.dp else 295.dp
+            Box(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    state = listState,
+                    reverseLayout = true,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = contentMaxWidth)
+                        .then(if (hazeState != null) Modifier.hazeSource(hazeState) else Modifier),
+                    contentPadding = PaddingValues(
+                        top = statusBarTop + 76.dp,
+                        bottom = bottomInsets + 76.dp,
+                        start = 16.dp,
+                        end = 16.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom)
+                ) {
+                    val reversedMessages = messages.asReversed()
+                    itemsIndexed(items = reversedMessages, key = { _, it -> it.id }) { index, message ->
+                        val resolvedText = displayTextForItem(message)
+                        val isLocked = resolvedText == missingKeyLabel || resolvedText == invalidKeyLabel
+                        var menuExpanded by remember(message.id) { mutableStateOf(false) }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = if (message.isOutgoing) {
-                            Arrangement.End
-                        } else {
-                            Arrangement.Start
-                        }
-                    ) {
-                        Box {
-                            GlassSurface(
-                                style = appearance.bubbleGlassStyle(message.isOutgoing),
-                                modifier = Modifier.widthIn(max = 295.dp),
-                                onClick = { menuExpanded = true }
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                                ) {
-                                    if (inspectRawCipher) {
-                                        Text(
-                                            text = "CIPHER: ${message.cipherText}",
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontFamily = FontFamily.Monospace
-                                            ),
-                                            color = appearance.accentColor
-                                        )
-                                        Text(
-                                            text = "SHA256: ${message.baseHash.take(16)}…",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontFamily = FontFamily.Monospace
-                                            ),
-                                            color = appearance.secondaryTextColor,
-                                            modifier = Modifier.padding(top = 2.dp)
-                                        )
-                                    } else {
-                                        Text(
-                                            text = resolvedText,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = if (isLocked) appearance.warningColor else appearance.primaryTextColor
-                                        )
-                                        if (isLocked) {
-                                            Text(
-                                                text = stringResource(R.string.pressToEnterKey),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = appearance.accentColor,
-                                                modifier = Modifier
-                                                    .padding(top = 4.dp)
-                                                    .clickable { onKeySettingsClick(chat.id) }
-                                            )
-                                        }
-                                    }
-                                    Row(
-                                        modifier = Modifier
-                                            .align(Alignment.End)
-                                            .padding(top = 4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (message.isOutgoing && message.syncStatus == SyncStatus.PENDING) {
-                                            Text(
-                                                text = stringResource(id = R.string.sync_pending),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = appearance.warningColor,
-                                                modifier = Modifier.clickable { onRetryPending() }
-                                            )
-                                        }
+                        val currentDate = getMessageLocalDate(message.timestampMillis)
+                        val olderMessage = reversedMessages.getOrNull(index + 1)
+                        val isFirstMessageOfDay = olderMessage == null ||
+                                getMessageLocalDate(olderMessage.timestampMillis) != currentDate
 
-                                        Text(
-                                            text = formatChatDate(message.timestampMillis),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = appearance.secondaryTextColor
-                                        )
-                                    }
-                                }
-                            }
-                            // Контекстное меню прямо на месте нажатия по сообщению
-                            val menuShape = RoundedCornerShape(16.dp)
-                            val menuGradient = Brush.linearGradient(
-                                colors = listOf(
-                                    appearance.activeBaseColor.copy(alpha = 0.96f),
-                                    appearance.activePrimaryGlow.copy(alpha = 0.42f),
-                                    appearance.activeBaseColor.copy(alpha = 0.98f)
-                                )
-                            )
-
-                            DropdownMenu(
-                                expanded = menuExpanded,
-                                onDismissRequest = { menuExpanded = false },
-                                containerColor = Color.Transparent,
-                                tonalElevation = 0.dp,
-                                shadowElevation = 0.dp
-                            ) {
-                                Column(
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            if (isFirstMessageOfDay) {
+                                Box(
                                     modifier = Modifier
-                                        .clip(menuShape)
-                                        .background(appearance.activeBaseColor)
-                                        .background(menuGradient)
-                                        .border(
-                                            width = 1.dp,
-                                            color = appearance.accentColor.copy(alpha = 0.45f),
-                                            shape = menuShape
-                                        )
-                                        .padding(vertical = 4.dp)
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = if (isLocked) {
-                                                    stringResource(R.string.enterKeyToCopy)
-                                                } else {
-                                                    stringResource(R.string.copy)
-                                                },
-                                                color = appearance.primaryTextColor
+                                    GlassSurface(style = appearance.cardGlassStyle()) {
+                                        Text(
+                                            text = formatChatDateSeparator(currentDate, context),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = appearance.secondaryTextColor,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = if (message.isOutgoing) {
+                                    Arrangement.End
+                                } else {
+                                    Arrangement.Start
+                                }
+                            ) {
+                                Box {
+                                    GlassSurface(
+                                        style = appearance.bubbleGlassStyle(message.isOutgoing),
+                                        modifier = Modifier.widthIn(max = bubbleMaxWidth),
+                                        onClick = { menuExpanded = true }
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(
+                                                horizontal = 14.dp,
+                                                vertical = 10.dp
                                             )
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                painter = painterResource(R.drawable.copy),
-                                                contentDescription = null,
-                                                tint = appearance.accentColor,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        },
-                                        onClick = {
-                                            menuExpanded = false
-                                            if (isLocked) {
-                                                onKeySettingsClick(chat.id)
+                                        ) {
+                                            if (inspectRawCipher) {
+                                                Text(
+                                                    text = "CIPHER: ${message.cipherText}",
+                                                    style = MaterialTheme.typography.bodySmall.copy(
+                                                        fontFamily = FontFamily.Monospace
+                                                    ),
+                                                    color = appearance.accentColor
+                                                )
+                                                Text(
+                                                    text = "SHA256: ${message.baseHash.take(16)}…",
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontFamily = FontFamily.Monospace
+                                                    ),
+                                                    color = appearance.secondaryTextColor,
+                                                    modifier = Modifier.padding(top = 2.dp)
+                                                )
                                             } else {
-                                                clipboardManager.setText(AnnotatedString(resolvedText))
+                                                Text(
+                                                    text = resolvedText,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = if (isLocked) appearance.warningColor else appearance.primaryTextColor
+                                                )
+                                                if (isLocked) {
+                                                    Text(
+                                                        text = stringResource(R.string.pressToEnterKey),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = appearance.accentColor,
+                                                        modifier = Modifier
+                                                            .padding(top = 4.dp)
+                                                            .clickable { onKeySettingsClick(chat.id) }
+                                                    )
+                                                }
+                                            }
+
+                                            Row(
+                                                modifier = Modifier
+                                                    .align(Alignment.End)
+                                                    .padding(top = 4.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                if (message.isOutgoing && message.syncStatus == SyncStatus.PENDING) {
+                                                    Text(
+                                                        text = stringResource(id = R.string.syncPending),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = appearance.warningColor,
+                                                        modifier = Modifier.clickable { onRetryPending() }
+                                                    )
+                                                }
+
+                                                Text(
+                                                    text = formatMessageTime(
+                                                        message.timestampMillis,
+                                                        appearance.use24HourFormat
+                                                    ),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = appearance.secondaryTextColor
+                                                )
                                             }
                                         }
+                                    }
+
+                                    // Контекстное меню сообщения
+                                    val menuShape = RoundedCornerShape(16.dp)
+                                    val menuGradient = Brush.linearGradient(
+                                        colors = listOf(
+                                            appearance.activeBaseColor.copy(alpha = 0.96f),
+                                            appearance.activePrimaryGlow.copy(alpha = 0.42f),
+                                            appearance.activeBaseColor.copy(alpha = 0.98f)
+                                        )
                                     )
 
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = if (isLocked) {
-                                                    stringResource(R.string.enterKeyToEdit)
-                                                } else {
-                                                    stringResource(R.string.edit)
+                                    DropdownMenu(
+                                        expanded = menuExpanded,
+                                        onDismissRequest = { menuExpanded = false },
+                                        containerColor = Color.Transparent,
+                                        tonalElevation = 0.dp,
+                                        shadowElevation = 0.dp
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .clip(menuShape)
+                                                .background(appearance.activeBaseColor)
+                                                .background(menuGradient)
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = appearance.accentColor.copy(alpha = 0.45f),
+                                                    shape = menuShape
+                                                )
+                                                .padding(vertical = 4.dp)
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = if (isLocked) {
+                                                            stringResource(R.string.enterKeyToCopy)
+                                                        } else {
+                                                            stringResource(R.string.copy)
+                                                        },
+                                                        color = appearance.primaryTextColor
+                                                    )
                                                 },
-                                                color = appearance.primaryTextColor
+                                                leadingIcon = {
+                                                    Icon(
+                                                        painter = painterResource(R.drawable.copy),
+                                                        contentDescription = null,
+                                                        tint = appearance.accentColor,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                },
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    if (isLocked) {
+                                                        onKeySettingsClick(chat.id)
+                                                    } else {
+                                                        clipboardManager.setText(
+                                                            AnnotatedString(resolvedText)
+                                                        )
+                                                    }
+                                                }
                                             )
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                painter = painterResource(R.drawable.edit),
-                                                contentDescription = null,
-                                                tint = appearance.accentColor,
-                                                modifier = Modifier.size(20.dp)
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = if (isLocked) {
+                                                            stringResource(R.string.enterKeyToEdit)
+                                                        } else {
+                                                            stringResource(R.string.edit)
+                                                        },
+                                                        color = appearance.primaryTextColor
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        painter = painterResource(R.drawable.edit),
+                                                        contentDescription = null,
+                                                        tint = appearance.accentColor,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                },
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    if (isLocked) {
+                                                        onKeySettingsClick(chat.id)
+                                                    } else {
+                                                        messageToEdit = message to resolvedText
+                                                    }
+                                                }
                                             )
-                                        },
-                                        onClick = {
-                                            menuExpanded = false
-                                            if (isLocked) {
-                                                onKeySettingsClick(chat.id)
-                                            } else {
-                                                messageToEdit = message to resolvedText
-                                            }
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = stringResource(R.string.delete),
+                                                        color = appearance.warningColor
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        painter = painterResource(R.drawable.delete),
+                                                        contentDescription = null,
+                                                        tint = appearance.warningColor,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                },
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    onDeleteMessage(message.id)
+                                                }
+                                            )
                                         }
-                                    )
-
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = stringResource(R.string.delete),
-                                                color = appearance.warningColor
-                                            )
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                painter = painterResource(R.drawable.delete),
-                                                contentDescription = null,
-                                                tint = appearance.warningColor,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        },
-                                        onClick = {
-                                            menuExpanded = false
-                                            onDeleteMessage(message.id)
-                                        }
-                                    )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-// Плавающая стеклянная шапка сверху
-            GlassSurface(
-                style = appearance.cardGlassStyle(),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-            ) {
-                Row(
+                // Плавающая стеклянная шапка сверху
+                GlassSurface(
+                    style = appearance.cardGlassStyle(),
                     modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .widthIn(max = contentMaxWidth)
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
                 ) {
-                    IconButton(onClick = onBackClick) {
-                        Icon(
-                            painter = painterResource(R.drawable.back_button),
-                            contentDescription = stringResource(id = R.string.back_button),
-                            tint = appearance.primaryTextColor
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = chat.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = appearance.primaryTextColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (!safetyEmojis.isNullOrEmpty()) {
-                            Text(
-                                text = "ECDH: $safetyEmojis",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = appearance.accentColor,
-                                modifier = Modifier.clickable { showSafetyDialog = true }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onBackClick) {
+                            Icon(
+                                painter = painterResource(R.drawable.back_button),
+                                contentDescription = stringResource(id = R.string.backButton),
+                                tint = appearance.primaryTextColor
                             )
                         }
-                    }
-
-
-                    TextButton(onClick = { inspectRawCipher = !inspectRawCipher }) {
-                        Text(
-                            text = if (inspectRawCipher) stringResource(R.string.text) else stringResource(
-                                R.string.cypher
-                            ),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (inspectRawCipher) appearance.accentColor else appearance.secondaryTextColor
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Icon(
-                        painter = painterResource(
-                            id = if (chat.hasCustomKey) R.drawable.activekey else R.drawable.keyoff
-                        ),
-                        contentDescription = stringResource(
-                            id = if (chat.hasCustomKey) R.string.activeKey else R.string.keyOff
-                        ),
-                        tint = if (chat.hasCustomKey) {
-                            appearance.accentColor
-                        } else {
-                            appearance.secondaryTextColor
-                        },
-                        modifier = Modifier
-                            .padding(end = 8.dp)
-                            .size(26.dp)
-                            .clickable { onKeySettingsClick(chat.id) }
-                    )
-                }
-            }
-// Плавающая стеклянная панель ввода снизу
-            GlassSurface(
-                style = appearance.cardGlassStyle(),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        if (draftText.isEmpty()) {
-                            Text(
-                                text = stringResource(id = R.string.message_input_hint),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = appearance.secondaryTextColor
-                            )
-                        }
-                        BasicTextField(
-                            value = draftText,
-                            onValueChange = { draftText = it },
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                color = appearance.primaryTextColor
-                            ),
-                            cursorBrush = SolidColor(appearance.accentColor),
-                            maxLines = 4,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(appearance.accentColor.copy(alpha = 0.25f))
-                            .clickable {
-                                if (draftText.isNotBlank()) {
-                                    onSendMessage(draftText.trim())
-                                    draftText = ""
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.send),
-                            contentDescription = stringResource(id = R.string.send),
-                            tint = appearance.accentColor,
+                        Column(
                             modifier = Modifier
-                                .size(20.dp)
-                                .offset(x = 1.dp)
+                                .weight(1f)
+                                .clickable(enabled = !peerUsername.isNullOrEmpty() || !peerBio.isNullOrEmpty()) {
+                                    showPeerInfoDialog = true
+                                }
+                        ) {
+                            Text(
+                                text = chat.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = appearance.primaryTextColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (!safetyEmojis.isNullOrEmpty()) {
+                                Text(
+                                    text = "ECDH: $safetyEmojis",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = appearance.accentColor,
+                                    modifier = Modifier.clickable { showSafetyDialog = true }
+                                )
+                            } else if (!peerUsername.isNullOrEmpty()) {
+                                Text(
+                                    text = "@$peerUsername",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = appearance.secondaryTextColor
+                                )
+                            }
+                        }
+
+                        TextButton(onClick = { inspectRawCipher = !inspectRawCipher }) {
+                            Text(
+                                text = if (inspectRawCipher) stringResource(R.string.text) else stringResource(
+                                    R.string.cypher
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (inspectRawCipher) appearance.accentColor else appearance.secondaryTextColor
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            painter = painterResource(
+                                id = if (chat.hasCustomKey) R.drawable.activekey else R.drawable.keyoff
+                            ),
+                            contentDescription = stringResource(
+                                id = if (chat.hasCustomKey) R.string.activeKey else R.string.keyOff
+                            ),
+                            tint = if (chat.hasCustomKey) {
+                                appearance.accentColor
+                            } else {
+                                appearance.secondaryTextColor
+                            },
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .size(26.dp)
+                                .clickable { onKeySettingsClick(chat.id) }
                         )
                     }
                 }
+// Плавающая стеклянная панель ввода снизу
+                GlassSurface(
+                    style = appearance.cardGlassStyle(),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (draftText.isEmpty()) {
+                                Text(
+                                    text = stringResource(id = R.string.messageInputHint),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = appearance.secondaryTextColor
+                                )
+                            }
+                            BasicTextField(
+                                value = draftText,
+                                onValueChange = { draftText = it },
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                    color = appearance.primaryTextColor
+                                ),
+                                cursorBrush = SolidColor(appearance.accentColor),
+                                maxLines = 4,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(appearance.accentColor.copy(alpha = 0.25f))
+                                .clickable {
+                                    if (draftText.isNotBlank()) {
+                                        onSendMessage(draftText.trim())
+                                        draftText = ""
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.send),
+                                contentDescription = stringResource(id = R.string.send),
+                                tint = appearance.accentColor,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .offset(x = (-1).dp)
+                            )
+                        }
+                    }
+                }
+            }
+            if (showPeerInfoDialog) {
+                AlertDialog(
+                    onDismissRequest = { showPeerInfoDialog = false },
+                    containerColor = appearance.activeBaseColor,
+                    titleContentColor = appearance.primaryTextColor,
+                    textContentColor = appearance.secondaryTextColor,
+                    title = {
+                        Text(text = chat.title, style = MaterialTheme.typography.titleMedium)
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!peerUsername.isNullOrEmpty()) {
+                                Text(
+                                    text = "@$peerUsername",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = appearance.accentColor
+                                )
+                            }
+                            if (!peerBio.isNullOrEmpty()) {
+                                Text(
+                                    text = peerBio,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = appearance.primaryTextColor
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showPeerInfoDialog = false }) {
+                            Text(stringResource(R.string.understood), color = appearance.accentColor)
+                        }
+                    }
+                )
             }
         }
     }

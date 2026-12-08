@@ -35,4 +35,8 @@ interface MessageDao {
 
     @Query("DELETE FROM messages WHERE id = :messageId")
     suspend fun deleteMessageById(messageId: String)
+
+    @Query("DELETE FROM messages")
+    suspend fun clearAllMessages()
+
 }
